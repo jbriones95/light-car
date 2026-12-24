@@ -5,10 +5,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -23,14 +20,12 @@ import com.thelightphone.sdk.openBluetoothSettings
 import com.thelightphone.sdk.textentry.LightTextEditResult
 import com.thelightphone.sdk.ui.LightBarButton
 import com.thelightphone.sdk.ui.LightBottomBar
-import com.thelightphone.sdk.ui.LightIcon
 import com.thelightphone.sdk.ui.LightIcons
 import com.thelightphone.sdk.ui.LightTextField
 import com.thelightphone.sdk.ui.LightText
 import com.thelightphone.sdk.ui.LightTextVariant
 import com.thelightphone.sdk.ui.LightTheme
 import com.thelightphone.sdk.ui.LightThemeController
-import com.thelightphone.sdk.ui.gridUnitsAsDp
 import com.thelightphone.sdk.ui.verticalGridUnitsAsDp
 import dev.jbrio.lightcar.car.AaTls
 import dev.jbrio.lightcar.car.AaTransport
@@ -252,50 +247,24 @@ class ConnectScreen(sealedActivity: SealedLightActivity) :
                     )
                 },
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(top = 1f.verticalGridUnitsAsDp()),
-                ) {
-                    LightIcon(icon = LightIcons.WIFI, size = 3.5f, contentDescription = null)
-                    Column(modifier = Modifier.padding(start = 1f.gridUnitsAsDp())) {
-                        LightText(text = "Connect to your car", variant = LightTextVariant.Heading)
-                        LightText(
-                            text = "Use a USB cable or the same Wi-Fi network.",
-                            variant = LightTextVariant.Detail,
-                            lighten = true,
-                        )
-                    }
-                }
-
                 status?.let {
                     LightText(
                         text = it,
                         variant = LightTextVariant.Copy,
-                        modifier = Modifier.padding(top = 1f.verticalGridUnitsAsDp()),
+                        modifier = Modifier.padding(top = 0.75f.verticalGridUnitsAsDp()),
                     )
                 }
 
-                SectionLabel("USB")
-                LightText(
-                    text = "Plug into the car's Android Auto USB port, then tap USB.",
-                    variant = LightTextVariant.Copy,
-                    lighten = true,
-                )
                 LightMenuRow(
-                    title = if (usbAttached) "Connect via USB" else "USB",
+                    title = "USB",
                     icon = LightIcons.ARROW_DOWN,
-                    detail = usbLabel ?: "No accessory detected yet",
+                    detail = if (usbAttached) usbLabel ?: "Accessory attached" else "No accessory",
                     showArrow = false,
                     onClick = { viewModel.connectUsb(lightContext.usb, certificateBytes(), certificatePassword()) },
                 )
 
-                SectionLabel("WIRELESS")
-                LightText(
-                    text = "Join the head unit's Wi-Fi (or wireless adapter), then enter or find its address.",
-                    variant = LightTextVariant.Copy,
-                    lighten = true,
-                )
-                Spacer(modifier = Modifier.height(1f.verticalGridUnitsAsDp()))
+                Spacer(modifier = Modifier.height(1.25f.verticalGridUnitsAsDp()))
+
                 LightTextField(
                     label = "HEAD UNIT ADDRESS",
                     value = host,
@@ -328,7 +297,6 @@ class ConnectScreen(sealedActivity: SealedLightActivity) :
                 LightMenuRow(
                     title = if (scanning) "Scanning..." else "Find head unit",
                     icon = LightIcons.SEARCH,
-                    detail = "Search this network for a head unit",
                     showArrow = false,
                     onClick = { viewModel.scanNetwork() },
                 )
@@ -344,7 +312,6 @@ class ConnectScreen(sealedActivity: SealedLightActivity) :
                     LightMenuRow(
                         title = found,
                         icon = LightIcons.WIFI,
-                        detail = "Tap to use this address",
                         showArrow = false,
                         onClick = { viewModel.setHost(found) },
                     )
@@ -352,7 +319,6 @@ class ConnectScreen(sealedActivity: SealedLightActivity) :
 
                 Spacer(modifier = Modifier.height(1f.verticalGridUnitsAsDp()))
                 LightRule()
-                SectionLabel("TROUBLESHOOTING")
                 LightMenuRow(
                     title = "Certificate",
                     icon = LightIcons.SETTINGS,
@@ -360,9 +326,8 @@ class ConnectScreen(sealedActivity: SealedLightActivity) :
                     onClick = { navigateTo(::CertificateScreen) },
                 )
                 LightMenuRow(
-                    title = "Bluetooth settings",
+                    title = "Bluetooth",
                     icon = LightIcons.BLUETOOTH,
-                    detail = "Optional — calls and phone audio",
                     showArrow = false,
                     onClick = { scope.launch { openBluetoothSettings() } },
                 )

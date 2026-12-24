@@ -264,35 +264,19 @@ class DriveScreen(private val sealed: SealedLightActivity) :
                                 ) {
                                     LightIcon(icon = LightIcons.LIST, size = 4f, contentDescription = null)
                                     Column(modifier = Modifier.padding(start = 1f.gridUnitsAsDp())) {
-                                        LightText(text = "NO APPS YET", variant = LightTextVariant.Heading)
+                                        LightText(text = "No apps yet", variant = LightTextVariant.Heading)
                                         LightText(
-                                            text = "Compatible apps are picked up automatically.",
+                                            text = "Install Amp or another Light Car app.",
                                             variant = LightTextVariant.Copy,
                                             lighten = true,
                                         )
                                     }
                                 }
                                 LightRule()
-                                LightText(
-                                    text = "Install a Light tool that uses the Light Car protocol — for example Amp " +
-                                        "from the Light Tool Library. It appears here within a few seconds; nothing " +
-                                        "needs to be added inside Light Car.",
-                                    variant = LightTextVariant.Copy,
-                                    modifier = Modifier.padding(top = 1f.verticalGridUnitsAsDp()),
-                                )
-                                if (session.detailText().isNotBlank()) {
-                                    LightText(
-                                        text = session.detailText(),
-                                        variant = LightTextVariant.Detail,
-                                        lighten = true,
-                                        modifier = Modifier.padding(top = 0.5f.verticalGridUnitsAsDp()),
-                                    )
-                                }
                                 Spacer(modifier = Modifier.weight(1f))
                                 LightMenuRow(
-                                    title = "Setup guide",
+                                    title = "Setup",
                                     icon = LightIcons.LIST,
-                                    detail = "How Light Car works",
                                     onClick = { navigateTo(::SetupScreen) },
                                 )
                             }
@@ -300,7 +284,7 @@ class DriveScreen(private val sealed: SealedLightActivity) :
                     } else {
                         Column {
                             LightText(
-                                text = "SESSION",
+                                text = "Session",
                                 variant = LightTextVariant.Subheading,
                                 modifier = Modifier.padding(top = 0.5f.verticalGridUnitsAsDp()),
                             )

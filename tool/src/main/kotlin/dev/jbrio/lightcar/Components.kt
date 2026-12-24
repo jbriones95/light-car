@@ -123,16 +123,6 @@ fun LightRule(modifier: Modifier = Modifier) {
     )
 }
 
-/** Small uppercase divider heading used to group menu rows into sections. */
-@Composable
-fun SectionLabel(text: String, modifier: Modifier = Modifier) {
-    LightText(
-        text = text.uppercase(),
-        variant = LightTextVariant.Subheading,
-        modifier = modifier.padding(top = 1.5f.verticalGridUnitsAsDp(), bottom = 0.25f.verticalGridUnitsAsDp()),
-    )
-}
-
 /** Prominent primary action row for the Home screen's main next step. */
 @Composable
 fun LightActionRow(

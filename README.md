@@ -27,8 +27,8 @@ the Light Car app protocol.
 - Sends the UI inside the head unit's visible content area, so margins on
   cars with wide dash screens are respected.
 
-The first launch opens a short setup guide (Welcome, Apps, Connect, Drive). It
-can be reopened later from **Home → Setup guide**.
+The first launch opens a short setup screen showing app, connection and audio
+status. It can be reopened later from **Home → Setup**.
 
 ## Quick start
 

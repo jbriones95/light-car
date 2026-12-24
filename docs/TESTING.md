@@ -29,8 +29,8 @@ The result is `tool/build/outputs/apk/debug/tool-debug.apk`.
    ```
 
 2. Install a compatible app, such as Amp, that has the `light-car` capability.
-   Open Light Car once. The Setup guide appears on a fresh install; on later
-   launches, check the **APPS** fact on Home shows the app.
+   Open Light Car once. The Setup screen appears on a fresh install; on later
+   launches, Home shows the app name under the connection status.
 
 3. Connect to the car:
    - **USB:** plug into the car's Android Auto USB port. The system may ask to

@@ -2,6 +2,7 @@ package dev.jbrio.lightcar
 
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -43,48 +44,22 @@ class AboutScreen(sealedActivity: SealedLightActivity) :
                     Column(modifier = Modifier.padding(start = 1f.gridUnitsAsDp())) {
                         LightText(text = "Light Car", variant = LightTextVariant.Heading)
                         LightText(
-                            text = "A calmer Android Auto screen for Light Phone",
+                            text = "Android Auto for the Light Phone III.",
                             variant = LightTextVariant.Detail,
                             lighten = true,
                         )
                     }
                 }
 
-                AboutSection(
-                    title = "What it does",
-                    lines = listOf(
-                        "Projects a simple launcher and app pages to your car's Android Auto display.",
-                        "Your phone runs the apps; the car shows the screen and sends touches back over USB or Wi-Fi.",
-                    ),
-                )
-                AboutSection(
-                    title = "Apps",
-                    lines = listOf(
-                        "Light Car automatically discovers installed tools that implement the Light Car app protocol.",
-                        "Nothing is bundled inside Light Car. Install compatible apps such as Amp from the Light Tool Library.",
-                    ),
-                )
-                AboutSection(
-                    title = "Link",
-                    lines = listOf(
-                        "USB accessory or Wi-Fi TCP 5277 · TLS · H.264 video · PCM audio.",
-                        "Car audio uses Android playback capture and is muted on the phone while projecting.",
-                    ),
-                )
-                AboutSection(
-                    title = "Limits",
-                    lines = listOf(
-                        "Shows Light Car's own screen; other phone apps are not mirrored.",
-                        "Bluetooth is not exposed by the SDK; some cars may need an imported certificate.",
-                    ),
-                )
-                AboutSection(
-                    title = "Credits and licenses",
-                    lines = listOf(
-                        "Built on the Light SDK (MIT). Light Car is GPL-3.0.",
-                        "Protocol references: AASDK, OpenAuto, AARE, WirelessAndroidAutoDongle.",
+                AboutRow("Apps", "Shows installed Light tools that support the Light Car app protocol.")
+                AboutRow("Audio", "Media plays through the car. The phone stays muted while projecting.")
+                AboutRow("Screen", "Light Car draws its own screen. Other phone apps are not mirrored.")
+                AboutRow("Link", "USB or Wi-Fi (TCP 5277), with TLS, H.264 video and PCM audio.")
+                AboutRow(
+                    "License",
+                    "Light SDK MIT · Light Car GPL-3.0\n" +
+                        "Protocol references: AASDK, OpenAuto, AARE, WirelessAndroidAutoDongle.\n" +
                         "Not affiliated with Google or Light.",
-                    ),
                 )
             }
         }
@@ -92,16 +67,18 @@ class AboutScreen(sealedActivity: SealedLightActivity) :
 }
 
 @Composable
-private fun AboutSection(title: String, lines: List<String>) {
-    Column(modifier = Modifier.padding(vertical = 1f.verticalGridUnitsAsDp())) {
-        LightText(text = title.uppercase(), variant = LightTextVariant.Subheading)
-        lines.forEach { line ->
-            LightText(
-                text = line,
-                variant = LightTextVariant.Copy,
-                lighten = true,
-                modifier = Modifier.padding(top = 0.25f.verticalGridUnitsAsDp()),
-            )
-        }
+private fun AboutRow(title: String, body: String) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 1.25f.verticalGridUnitsAsDp()),
+    ) {
+        LightText(text = title, variant = LightTextVariant.Copy)
+        LightText(
+            text = body,
+            variant = LightTextVariant.Detail,
+            lighten = true,
+            modifier = Modifier.padding(top = 0.25f.verticalGridUnitsAsDp()),
+        )
     }
 }

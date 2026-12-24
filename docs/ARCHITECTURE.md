@@ -33,7 +33,7 @@ car canvas.
 | `ProjectedMapInput.kt` | Map pan/pinch/double-tap gesture recognition and visible map viewport calculation |
 | `Components.kt` | Shared Light styles: screen scaffold, menu rows, section labels, primary action row and pager |
 | `HomeScreen.kt` | Status, primary action and navigation hub |
-| `SetupScreen.kt` | First-run guide with live app list and connection steps |
+| `SetupScreen.kt` | Compact first-run status screen for apps, connection and audio |
 | `ConnectScreen.kt` | USB and wireless connection options, certificate entry and Bluetooth settings |
 | `DriveScreen.kt` | Projected app pages, session controls and video pipeline lifetime |
 | `AboutScreen.kt`, `LogScreen.kt`, `CertificateScreen.kt` | Info, persisted connection log and certificate management |
@@ -183,16 +183,17 @@ contract and developer steps.
 
 ## UI organisation
 
-- **Home** shows the current connection state, live app and car-audio facts,
-  one primary action (Connect or Open drive screen), and grouped Setup, Drive
-  and More sections.
-- **Setup** is a four-step guide shown once on a fresh install. Its
-  `setup_version` is stored in DataStore; finishing or skipping records the
-  current version, and the guide stays available from Home.
-- **Connect** groups USB first, then wireless discovery/address fields, then
-  troubleshooting (certificate and Bluetooth settings). After a successful
-  connection attempt it opens the Drive screen; it does not bounce back when
-  you return to it after disconnecting.
+- **Home** shows the current connection state (or app readiness), one primary
+  action (Connect or Open drive screen), and three rows: Setup, Connection log
+  and About.
+- **Setup** is a single compact screen shown once on a fresh install. It shows
+  live Apps, Connection and Audio rows with a Done action. Its
+  `setup_version` is stored in DataStore; finishing records the current
+  version, and the screen stays available from Home.
+- **Connect** lists USB first, then wireless address fields and network scan,
+  then Certificate and Bluetooth. After a successful connection attempt it
+  opens the Drive screen; it does not bounce back when you return to it after
+  disconnecting.
 - **Drive** has two pages: the projected app view/launcher and a session page
   with chime, car-audio status, Disconnect and the connection log. Leaving the
   Drive screen with a live session disconnects cleanly.
