@@ -11,6 +11,7 @@ import dev.jbrio.lightcar.NavPage
 import dev.jbrio.lightcar.ProjectedApp
 import dev.jbrio.lightcar.ProjectedAppKind
 import dev.jbrio.lightcar.ProjectedItem
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -89,14 +90,18 @@ object CarAppRegistry {
     private val mapImages = HashMap<String, CachedMap>()
 
     /** Starts discovery/binding/polling against the SDK host (production path). */
-    fun start(apps: LightCarApps) = start(SdkCarAppHost(apps))
+    fun start(apps: LightCarApps) = start(SdkCarAppHost(apps), Dispatchers.Default)
 
-    /** Starts discovery/binding/polling against any [CarAppHost] (also used by host tests). */
-    fun start(host: CarAppHost) {
+    /**
+     * Starts discovery/binding/polling against any [CarAppHost]. Runs off the
+     * main thread by default so package scans and service binding never block
+     * UI input or the first frame.
+     */
+    fun start(host: CarAppHost, dispatcher: CoroutineDispatcher = Dispatchers.Default) {
         synchronized(lock) {
             if (scope != null) return
             this.host = host
-            val newScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+            val newScope = CoroutineScope(SupervisorJob() + dispatcher)
             scope = newScope
             jobs = listOf(
                 newScope.launch {

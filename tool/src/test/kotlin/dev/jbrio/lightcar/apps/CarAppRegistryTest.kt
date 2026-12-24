@@ -49,7 +49,7 @@ class CarAppRegistryTest {
         )
         val host = FakeHost(connection)
         try {
-            CarAppRegistry.start(host)
+            CarAppRegistry.start(host, Dispatchers.Main)
             runCurrent()
 
             assertEquals(1, host.discoveries)
@@ -130,7 +130,7 @@ class CarAppRegistryTest {
         )
         val host = FakeHost(connection)
         try {
-            CarAppRegistry.start(host)
+            CarAppRegistry.start(host, Dispatchers.Main)
             runCurrent()
             assertEquals(1, CarSessionController.driveUi.value.apps.size)
 
@@ -157,7 +157,7 @@ class CarAppRegistryTest {
         val host = FakeHost(connection)
         host.installed.clear()
         try {
-            CarAppRegistry.start(host)
+            CarAppRegistry.start(host, Dispatchers.Main)
             runCurrent()
             assertTrue(CarSessionController.driveUi.value.apps.isEmpty())
 
@@ -198,7 +198,7 @@ class CarAppRegistryTest {
         val previousEnded = CarSessionController.onProjectionEnded
         CarSessionController.onProjectionEnded = { ended++ }
         try {
-            CarAppRegistry.start(host)
+            CarAppRegistry.start(host, Dispatchers.Main)
             runCurrent()
 
             CarSessionController.openApp(mapInfo.packageName)
