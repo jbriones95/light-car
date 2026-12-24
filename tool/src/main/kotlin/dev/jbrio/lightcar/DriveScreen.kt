@@ -32,7 +32,6 @@ import com.thelightphone.sdk.LightViewModel
 import com.thelightphone.sdk.SealedLightActivity
 import com.thelightphone.sdk.audio.DefaultLightAudio
 import com.thelightphone.sdk.audio.LightAudio
-import com.thelightphone.sdk.callRemoteServiceMethod
 import com.thelightphone.sdk.checkPermission
 import com.thelightphone.sdk.rememberPermissionRequestLauncher
 import com.thelightphone.sdk.rememberProjectionAudioLauncher
@@ -43,6 +42,7 @@ import com.thelightphone.sdk.ui.LightBarButton
 import com.thelightphone.sdk.ui.LightIcon
 import com.thelightphone.sdk.ui.LightIconConfiguration
 import com.thelightphone.sdk.ui.LightIcons
+import com.thelightphone.sdk.ui.LightScrollView
 import com.thelightphone.sdk.ui.LightText
 import com.thelightphone.sdk.ui.LightTextVariant
 import com.thelightphone.sdk.ui.LightTheme
@@ -55,14 +55,9 @@ import com.thelightphone.sdk.ui.gridUnitsAsDp
 import com.thelightphone.sdk.ui.verticalGridUnitsAsDp
 import com.thelightphone.sdk.ui.lightClickable
 import dev.jbrio.lightcar.car.CarSessionState
-import dev.jbrio.lightcar.video.VideoPipeline
-import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 class DriveViewModel(audio: LightAudio) : LightViewModel<Unit>() {
     private val voice = audio.newVoice()
@@ -105,12 +100,13 @@ class DriveScreen(private val sealed: SealedLightActivity) :
         val logs by CarSessionController.log.collectAsState()
         val error by viewModel.error.collectAsState()
         val projecting = session is CarSessionState.Projecting
-        val permissionLauncher = rememberPermissionRequestLauncher(Manifest.permission.ACCESS_FINE_LOCATION)
         val audioPermissionLauncher = rememberPermissionRequestLauncher(Manifest.permission.RECORD_AUDIO)
         val projectionAudioLauncher = rememberProjectionAudioLauncher()
         val carAudioActive by LightProjectionAudio.active.collectAsState()
         val scope = rememberCoroutineScope()
         var page by rememberSaveable { mutableIntStateOf(0) }
+
+        AutoConnectOnUsbAttachEffect(lightContext) { }
 
         val ensureCarAudio: suspend () -> Unit = ensureCarAudio@{
             if (CarSessionController.state.value !is CarSessionState.Projecting) {
@@ -149,74 +145,6 @@ class DriveScreen(private val sealed: SealedLightActivity) :
 
         LaunchedEffect(Unit) {
             dev.jbrio.lightcar.apps.CarAppRegistry.start(lightContext.lightCarApps)
-        }
-
-        // Stream the projected UI as H.264 while a video session is live.
-        LaunchedEffect(projecting) {
-            if (!projecting) return@LaunchedEffect
-            val layout = CarSessionController.projectionLayout()
-            val pipeline = VideoPipeline(
-                width = layout.width,
-                height = layout.height,
-                layout = layout,
-                stateProvider = { CarSessionController.driveUi.value },
-                onFrame = { timestamp, data -> CarSessionController.offerVideoFrame(timestamp, data) },
-                onCodecConfig = { config -> CarSessionController.sendVideoCodecConfig(config) },
-                onError = { message -> viewModel.error.value = message },
-            )
-            pipeline.start()
-            try {
-                awaitCancellation()
-            } finally {
-                // Joining the pipeline thread can take a moment; keep it off
-                // the main thread so disconnecting never stalls the UI.
-                withContext(NonCancellable + kotlinx.coroutines.Dispatchers.Default) {
-                    pipeline.stop()
-                }
-            }
-        }
-
-        LaunchedEffect(projecting) {
-            if (projecting) {
-                viewModel.playChime()
-                CarSessionController.playChime()
-            }
-        }
-
-        // Location: only while the Navigation card is open, then forward it on
-        // the sensor channel. Leaving the card releases the LightOS lease.
-        LaunchedEffect(drive.app) {
-            if (drive.app != DriveApp.Navigation) return@LaunchedEffect
-            var granted = checkPermission(Manifest.permission.ACCESS_FINE_LOCATION)
-                .getOrNull()?.permissionResult == LightServiceMethod.GetPermission.Result.Granted
-            if (!granted) permissionLauncher?.launch()
-            try {
-                while (isActive) {
-                    if (!granted) {
-                        granted = checkPermission(Manifest.permission.ACCESS_FINE_LOCATION)
-                            .getOrNull()?.permissionResult == LightServiceMethod.GetPermission.Result.Granted
-                        delay(2_000)
-                        continue
-                    }
-                    callRemoteServiceMethod(LightServiceMethod.RequestLocationUpdates, Unit)
-                    val location = callRemoteServiceMethod(LightServiceMethod.GetCurrentLocation, Unit).getOrNull()
-                    val latitude = location?.latitude
-                    val longitude = location?.longitude
-                    if (latitude != null && longitude != null) {
-                        val accuracy = location.accuracyMeters?.toInt() ?: 0
-                        CarSessionController.updateLocation(
-                            "%.4f, %.4f".format(latitude, longitude),
-                            "Accuracy ±${accuracy} m",
-                        )
-                        CarSessionController.sendGps(latitude, longitude, accuracy)
-                    }
-                    delay(2_000)
-                }
-            } finally {
-                withContext(NonCancellable) {
-                    callRemoteServiceMethod(LightServiceMethod.ReleaseLocationUpdates, Unit)
-                }
-            }
         }
 
         LightTheme(colors = themeColors) {
@@ -266,7 +194,7 @@ class DriveScreen(private val sealed: SealedLightActivity) :
                                     Column(modifier = Modifier.padding(start = 1f.gridUnitsAsDp())) {
                                         LightText(text = "No apps yet", variant = LightTextVariant.Heading)
                                         LightText(
-                                            text = "Install Amp or another Light Car app.",
+                                            text = "Install a Light Car app such as Amp or CompactCast.",
                                             variant = LightTextVariant.Copy,
                                             lighten = true,
                                         )
@@ -274,77 +202,138 @@ class DriveScreen(private val sealed: SealedLightActivity) :
                                 }
                                 LightRule()
                                 Spacer(modifier = Modifier.weight(1f))
+                                if (!session.isActive) {
+                                    LightMenuRow(
+                                        title = "Wi-Fi",
+                                        icon = LightIcons.WIFI,
+                                        onClick = { navigateTo(::WifiScreen) },
+                                    )
+                                    LightMenuRow(
+                                        title = "USB",
+                                        icon = LightIcons.USB,
+                                        onClick = { navigateTo(::UsbScreen) },
+                                    )
+                                }
                                 LightMenuRow(
                                     title = "Setup",
                                     icon = LightIcons.LIST,
-                                    onClick = { navigateTo(::SetupScreen) },
+                                    onClick = {
+                                        navigateTo(::SetupScreen) { next ->
+                                            when (next) {
+                                                SetupNext.Wifi -> navigateTo(::WifiScreen)
+                                                SetupNext.Usb -> navigateTo(::UsbScreen)
+                                                else -> Unit
+                                            }
+                                        }
+                                    },
                                 )
                             }
                         }
                     } else {
-                        Column {
-                            LightText(
-                                text = "Session",
-                                variant = LightTextVariant.Subheading,
-                                modifier = Modifier.padding(top = 0.5f.verticalGridUnitsAsDp()),
-                            )
-                            LightText(
-                                text = session.detailText(),
-                                variant = LightTextVariant.Detail,
-                                lighten = true,
-                            )
-                            Spacer(modifier = Modifier.height(1f.verticalGridUnitsAsDp()))
+                        val headline = session.headline()
+                        val detail = session.detailText()
+                        LightScrollView(modifier = Modifier.fillMaxSize()) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(top = 0.25f.verticalGridUnitsAsDp()),
+                            ) {
+                                LightIcon(
+                                    icon = if (session.isActive) LightIcons.WIFI else LightIcons.WIFI_NO_INTERNET,
+                                    size = 2.5f,
+                                    contentDescription = null,
+                                )
+                                Column(modifier = Modifier.padding(start = 1f.gridUnitsAsDp())) {
+                                    LightText(text = headline, variant = LightTextVariant.Subheading)
+                                    if (detail.isNotBlank() && !detail.equals(headline, ignoreCase = true)) {
+                                        LightText(
+                                            text = detail,
+                                            variant = LightTextVariant.Detail,
+                                            lighten = true,
+                                        )
+                                    }
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(0.5f.verticalGridUnitsAsDp()))
                             LightRule()
-                            LightMenuRow(
-                                title = if (drive.mediaPlaying) "Pause chime" else "Play chime",
-                                icon = if (drive.mediaPlaying) LightIcons.PAUSE else LightIcons.PLAY,
-                                showArrow = false,
-                                onClick = {
-                                    val playing = !CarSessionController.driveUi.value.mediaPlaying
-                                    CarSessionController.updateMedia("Light Car chime", playing)
-                                    if (playing) {
+
+                            if (carAudioActive) {
+                                LightInfoRow(
+                                    title = "Car audio on",
+                                    icon = LightIcons.SPEAKER_ON,
+                                    detail = "Phone media muted while projecting",
+                                )
+                            } else if (projecting) {
+                                LightMenuRow(
+                                    title = "Turn on car audio",
+                                    icon = LightIcons.SPEAKER_ON,
+                                    detail = "Allow audio capture for media apps",
+                                    showArrow = false,
+                                    onClick = { scope.launch { ensureCarAudio() } },
+                                )
+                            } else {
+                                LightInfoRow(
+                                    title = "Car audio",
+                                    icon = LightIcons.SPEAKER_MUTED,
+                                    detail = "Turns on when projecting",
+                                )
+                            }
+
+                            if (session.isActive) {
+                                LightMenuRow(
+                                    title = "Test chime",
+                                    icon = LightIcons.PLAY,
+                                    detail = "Play a short sound in the car",
+                                    showArrow = false,
+                                    onClick = {
                                         viewModel.playChime()
                                         CarSessionController.playChime()
-                                    }
-                                },
-                            )
-                            LightMenuRow(
-                                title = if (carAudioActive) "Car audio on" else "Send audio to car",
-                                icon = LightIcons.MEDIA,
-                                detail = if (carAudioActive) {
-                                    "Playing through the head unit; phone audio muted"
-                                } else if (projecting) {
-                                    "Allow audio capture so media plays through the car"
-                                } else {
-                                    "Available while projecting"
-                                },
-                                showArrow = false,
-                                onClick = { scope.launch { ensureCarAudio() } },
-                            )
-                            LightMenuRow(
-                                title = "Disconnect",
-                                icon = LightIcons.CLOSE,
-                                showArrow = false,
-                                onClick = { CarSessionController.disconnect() },
-                            )
+                                    },
+                                )
+                                LightMenuRow(
+                                    title = "Disconnect",
+                                    icon = LightIcons.CLOSE,
+                                    showArrow = false,
+                                    onClick = { CarSessionController.disconnect() },
+                                )
+                            } else {
+                                LightMenuRow(
+                                    title = "Wi-Fi",
+                                    icon = LightIcons.WIFI,
+                                    onClick = { navigateTo(::WifiScreen) },
+                                )
+                                LightMenuRow(
+                                    title = "USB",
+                                    icon = LightIcons.USB,
+                                    onClick = { navigateTo(::UsbScreen) },
+                                )
+                            }
                             LightMenuRow(
                                 title = "Connection log",
                                 icon = LightIcons.LIST,
                                 onClick = { navigateTo(::LogScreen) },
                             )
 
-                            error?.let {
-                                LightText(text = it, variant = LightTextVariant.Detail, lighten = true)
+                            val shownError = error?.takeIf { it.isNotBlank() }
+                                ?: drive.videoError.takeIf { it.isNotBlank() }
+                            shownError?.let {
+                                LightText(
+                                    text = it,
+                                    variant = LightTextVariant.Detail,
+                                    lighten = true,
+                                    modifier = Modifier.padding(top = 0.75f.verticalGridUnitsAsDp()),
+                                )
                             }
 
-                            Spacer(modifier = Modifier.height(0.5f.verticalGridUnitsAsDp()))
-                            logs.takeLast(2).forEach { line ->
-                                LightText(
-                                    text = line.text,
-                                    variant = LightTextVariant.Fine,
-                                    lighten = true,
-                                    monospace = true,
-                                )
+                            if (logs.isNotEmpty()) {
+                                Spacer(modifier = Modifier.height(0.5f.verticalGridUnitsAsDp()))
+                                logs.takeLast(2).forEach { line ->
+                                    LightText(
+                                        text = line.text,
+                                        variant = LightTextVariant.Fine,
+                                        lighten = true,
+                                        monospace = true,
+                                    )
+                                }
                             }
                         }
                     }
@@ -362,14 +351,14 @@ private fun ProjectedApp.icon(): LightIconConfiguration = when (kind) {
 
 @Composable
 private fun PhoneAppLauncher(apps: List<ProjectedApp>) {
-    Column(modifier = Modifier.fillMaxSize()) {
+    LightScrollView(modifier = Modifier.fillMaxSize()) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.padding(vertical = 1.5f.verticalGridUnitsAsDp()),
         ) {
             LightIcon(icon = LightIcons.LIST, size = 4f, contentDescription = null)
             Column(modifier = Modifier.padding(start = 1f.gridUnitsAsDp())) {
-                LightText(text = "APPS", variant = LightTextVariant.Heading)
+                LightText(text = "Apps", variant = LightTextVariant.Heading)
                 LightText(
                     text = "${apps.size} Light Car app" + if (apps.size == 1) "" else "s",
                     variant = LightTextVariant.Copy,
@@ -399,29 +388,39 @@ private fun PhoneAppPage(app: ProjectedApp, showLibrary: Boolean) {
             ) {
                 LightIcon(icon = LightIcons.MEDIA, size = 4f, contentDescription = null)
                 Column(modifier = Modifier.padding(start = 1f.gridUnitsAsDp())) {
-                    LightText(text = app.label.uppercase(), variant = LightTextVariant.Fine, lighten = true)
-                    LightText(text = "LIBRARY", variant = LightTextVariant.Heading)
+                    LightText(text = "Library", variant = LightTextVariant.Heading)
                     LightText(
-                        text = "${app.items.size} track" + if (app.items.size == 1) "" else "s",
+                        text = "${app.items.size} item" + if (app.items.size == 1) "" else "s",
                         variant = LightTextVariant.Copy,
                         lighten = true,
                     )
                 }
             }
             LightRule()
-            app.items.forEachIndexed { index, item ->
-                LightMenuRow(
-                    title = item.title,
-                    icon = if (index == app.activeItem) LightIcons.PLAY else LightIcons.MEDIA,
-                    detail = item.subtitle,
-                    showArrow = false,
-                    onClick = {
-                        CarSessionController.appCommand(
-                            com.thelightphone.sdk.car.LightCarProtocol.CMD_PLAY_ITEM,
-                            index,
-                        )
-                    },
+            if (app.items.isEmpty()) {
+                LightText(
+                    text = "Nothing in the library yet.",
+                    variant = LightTextVariant.Copy,
+                    lighten = true,
+                    modifier = Modifier.padding(top = 1f.verticalGridUnitsAsDp()),
                 )
+            } else {
+                LightScrollView(modifier = Modifier.fillMaxWidth().weight(1f)) {
+                    app.items.forEachIndexed { index, item ->
+                        LightMenuRow(
+                            title = item.title,
+                            icon = if (index == app.activeItem) LightIcons.PLAY else LightIcons.MEDIA,
+                            detail = item.subtitle,
+                            showArrow = false,
+                            onClick = {
+                                CarSessionController.appCommand(
+                                    com.thelightphone.sdk.car.LightCarProtocol.CMD_PLAY_ITEM,
+                                    index,
+                                )
+                            },
+                        )
+                    }
+                }
             }
         } else {
             Row(
@@ -430,20 +429,20 @@ private fun PhoneAppPage(app: ProjectedApp, showLibrary: Boolean) {
             ) {
                 LightIcon(icon = app.icon(), size = 4f, contentDescription = null)
                 Column(modifier = Modifier.padding(start = 1f.gridUnitsAsDp())) {
-                    LightText(text = app.label.uppercase(), variant = LightTextVariant.Fine, lighten = true)
                     LightText(
                         text = app.displayTitle,
                         variant = LightTextVariant.Subheading,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    if (app.detailLine.isNotBlank()) {
+                    app.metaLines.forEachIndexed { index, line ->
                         LightText(
-                            text = app.detailLine,
+                            text = line,
                             variant = LightTextVariant.Detail,
                             lighten = true,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(top = (if (index == 0) 0.1f else 0.04f).verticalGridUnitsAsDp()),
                         )
                     }
                     LightText(
@@ -460,7 +459,7 @@ private fun PhoneAppPage(app: ProjectedApp, showLibrary: Boolean) {
         }
         if (app.kind == ProjectedAppKind.NAVIGATION) {
             PhoneNavPreview(app, modifier = Modifier.fillMaxWidth().weight(1f))
-        } else {
+        } else if (!(app.kind == ProjectedAppKind.MEDIA && showLibrary)) {
             Spacer(modifier = Modifier.weight(1f))
         }
         if (app.kind == ProjectedAppKind.MEDIA) {
@@ -536,7 +535,7 @@ private fun PhoneNavPreview(app: ProjectedApp, modifier: Modifier = Modifier) {
             )
         } else {
             LightText(
-                text = "Opening the projected map…",
+                text = "Opening the projected map...",
                 variant = LightTextVariant.Paragraph,
                 lighten = true,
             )

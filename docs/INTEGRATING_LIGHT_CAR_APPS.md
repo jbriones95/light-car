@@ -203,16 +203,16 @@ forwards the gesture commands to it.
 
 | Page | Content |
 | --- | --- |
-| Launcher | One row per app: kind icon, label and a one-line status/now-playing summary |
-| Media now playing | Title, artist/album, status, progress and `BACK / PREV / PLAY-PAUSE / NEXT / LIBRARY` |
-| Media library | Visible rows of `itemIds`; tapping a row sends `play_item`; `PLAYER` returns |
-| Navigation map | Map frame and guidance band; `BACK / SEARCH / START-STOP / NEXT` |
-| Navigation search | Query line and keyboard; `CANCEL / SPACE / DEL / SEARCH` |
-| Navigation results | Visible result rows; tap sends `select_result`; bottom bar returns to search |
-| Other app | Label, title, subtitle, status and a Back control |
+| Launcher | Centered clock, `Apps` heading with connection and app count, and one row per app: kind icon, name, status/now-playing summary and chevron |
+| Media now playing | Title, artist/album, status, progress bar and `BACK / PREV / PLAY-PAUSE / NEXT / LIBRARY` |
+| Media library | `Library` heading, count, visible rows of `itemIds`; tapping a row sends `play_item`; `PLAYER` returns |
+| Navigation map | Full-bleed map frame with clock, turn glyph, instruction and detail; attribution and speed pill; `BACK / SEARCH / START-STOP / NEXT` |
+| Navigation search | Query field and QWERTY on-canvas keyboard (number row + `QWERTYUIOP` / `ASDFGHJKL` / `ZXCVBNM`, with `-` and delete flanking the bottom row); `CANCEL / SPACE / SEARCH` |
+| Navigation results | Query heading, status when results exist, result rows; tap sends `select_result`; `BACK` returns to search |
+| Other app | Title, subtitle, status and a Back control |
 
 All pages stay inside the head unit's visible content area. Text wraps or
-truncates to fit; the active library row has a play marker.
+truncates to fit, and the active library row has a play marker.
 
 ## 7. Car audio
 
@@ -243,7 +243,7 @@ A healthy connection looks like:
 LightCarApps: Bound to Light Car app com.example.mymusic
 LightCarApps: Discovered Light Car app: MyApp (com.example.mymusic, MEDIA)
 LightCarApps: Light Car app connected: com.example.mymusic
-LightCarApps: Apps: MyApp Playing · Track title — Artist
+LightCarApps: Apps: MyApp Playing Track title
 ```
 
 | Symptom | What to check |

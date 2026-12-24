@@ -152,8 +152,8 @@ class DriveUiTest {
             ready = true,
             status = "Navigating",
             title = "Turn right onto Market St",
-            subtitle = "in 200 m · to Ferry Building",
-            album = "12 min · 3.5 km",
+            subtitle = "in 200 m",
+            album = "12 mins / 3.5 km",
             playing = true,
         )
         val state = DriveUiState(apps = listOf(nav), selectedApp = nav.packageName)
@@ -177,10 +177,16 @@ class DriveUiTest {
         // Stop label follows the active-route flag; guidance text feeds the projected page.
         assertEquals("STOP", nav.navigationActionLabel)
         assertEquals("START", nav.copy(playing = false).navigationActionLabel)
-        assertTrue(nav.detailLine.contains("in 200 m"))
-        assertTrue(nav.detailLine.contains("Ferry Building"))
-        assertTrue(nav.detailLine.contains("12 min"))
+        assertEquals(listOf("in 200 m", "12 mins / 3.5 km"), nav.metaLines)
         assertEquals("Navigating", nav.statusLine)
+    }
+
+    @Test
+    fun `projected address keyboard is a QWERTY layout with a number row`() {
+        assertEquals(
+            listOf("1234567890", "QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM"),
+            NavLayout.KEY_ROWS,
+        )
     }
 
     @Test
@@ -194,26 +200,51 @@ class DriveUiTest {
             navQuery = "12 ",
         )
         val m = projectionMetrics(layout)
-        fun keyCenter(row: Int, col: Int): Pair<Int, Int> {
-            val x = NavLayout.rowLeft(m, row) + NavLayout.keyWidth(m) * (col + 0.5f)
+        fun cellCenter(row: Int, index: Int): Pair<Int, Int> {
+            val cell = NavLayout.ROWS[row][index]
+            val x = NavLayout.cellLeft(m, cell) + NavLayout.cellWidth(m, cell) * 0.5f
             val y = NavLayout.keyboardTop(m) + NavLayout.keyRowHeight(m) * (row + 0.5f)
             return x.toInt() to y.toInt()
         }
-        val (mx, my) = keyCenter(2, 3) // M in JKLMNOPQR
-        assertEquals(CarUiAction.NavTypeKey('M'), DriveInput.actionForTouch(mx, my, layout, state))
-        val (nx, ny) = keyCenter(0, 4) // 5 in 1234567890
-        assertEquals(CarUiAction.NavTypeKey('5'), DriveInput.actionForTouch(nx, ny, layout, state))
-        val (zx, zy) = keyCenter(3, 7) // Z is the last key in STUVWXYZ
-        assertEquals(CarUiAction.NavTypeKey('Z'), DriveInput.actionForTouch(zx, zy, layout, state))
-        // Below the query, above the keyboard: nothing.
-        assertEquals(null, DriveInput.actionForTouch(m.left.toInt() + 5, (m.tabTop - 4).toInt(), layout, state))
+        // Every key on all four rows hits its own cell, including the hyphen
+        // and delete keys flanking the bottom letter row.
+        NavLayout.ROWS.forEachIndexed { row, cells ->
+            cells.forEachIndexed { index, cell ->
+                val (kx, ky) = cellCenter(row, index)
+                val expected = when (val key = cell.key) {
+                    is NavKey.Glyph -> CarUiAction.NavTypeKey(key.char)
+                    NavKey.Delete -> CarUiAction.NavBackspace
+                }
+                assertEquals(
+                    expected,
+                    DriveInput.actionForTouch(kx, ky, layout, state),
+                    "row $row index $index",
+                )
+            }
+        }
+        val keyW = NavLayout.keyWidth(m)
+        // Full number/QWERTY rows, the home row half a key in and the bottom
+        // row full width with hyphen and delete on its edges.
+        val row0 = NavLayout.ROWS[0]
+        val row2 = NavLayout.ROWS[2]
+        val row3 = NavLayout.ROWS[3]
+        assertEquals(m.left, NavLayout.cellLeft(m, row0.first()), 0.01f)
+        assertEquals(m.left + keyW * 0.5f, NavLayout.cellLeft(m, row2.first()), 0.01f)
+        assertEquals(m.left, NavLayout.cellLeft(m, row3.first()), 0.01f)
+        assertEquals(m.right, NavLayout.cellLeft(m, row3.last()) + NavLayout.cellWidth(m, row3.last()), 0.01f)
+        // Dead space beside the home row is not a neighbouring key.
+        val homeRowY = (NavLayout.keyboardTop(m) + NavLayout.keyRowHeight(m) * 2.5f).toInt()
+        assertEquals(null, DriveInput.actionForTouch((m.left + keyW * 0.25f).toInt(), homeRowY, layout, state))
+        assertEquals(null, DriveInput.actionForTouch((m.right - keyW * 0.25f).toInt(), homeRowY, layout, state))
+        // Above and below the keyboard: nothing.
+        assertEquals(null, DriveInput.actionForTouch(cellCenter(0, 0).first, (NavLayout.keyboardTop(m) - 4).toInt(), layout, state))
+        assertEquals(null, DriveInput.actionForTouch(cellCenter(0, 0).first, (m.tabTop - 4).toInt(), layout, state))
         val y = ((m.tabTop + m.tabBottom) / 2f).toInt()
-        val zone = m.usableWidth / 4f
+        val zone = m.usableWidth / 3f
         fun zoneX(index: Int) = (m.left + zone * (index + 0.5f)).toInt()
         assertEquals(CarUiAction.NavSearchCancel, DriveInput.actionForTouch(zoneX(0), y, layout, state))
         assertEquals(CarUiAction.NavTypeKey(' '), DriveInput.actionForTouch(zoneX(1), y, layout, state))
-        assertEquals(CarUiAction.NavBackspace, DriveInput.actionForTouch(zoneX(2), y, layout, state))
-        assertEquals(CarUiAction.NavSubmitSearch, DriveInput.actionForTouch(zoneX(3), y, layout, state))
+        assertEquals(CarUiAction.NavSubmitSearch, DriveInput.actionForTouch(zoneX(2), y, layout, state))
     }
 
     @Test
@@ -263,7 +294,7 @@ class DriveUiTest {
             title = "Turn right onto Market St",
             playing = true,
         )
-        assertEquals("Navigating · Turn right onto Market St", navigating.launcherDetail)
+        assertEquals("Navigating: Turn right onto Market St", navigating.launcherDetail)
         val starting = idle.copy(ready = false, status = "Starting maps…")
         assertEquals("Starting maps…", starting.launcherDetail)
     }
@@ -281,12 +312,20 @@ class DriveUiTest {
             album = "Power, Corruption & Lies",
             hasQueue = true,
         )
-        assertEquals("Paused · Blue Monday — New Order", paused.launcherDetail)
-        assertEquals("New Order — Power, Corruption & Lies", paused.detailLine)
+        assertEquals("Paused on Blue Monday", paused.launcherDetail)
+        assertEquals(listOf("New Order", "Power, Corruption & Lies"), paused.metaLines)
         assertEquals(
             "Nothing playing",
             ProjectedApp("p", "Empty", ProjectedAppKind.MEDIA, ready = true, status = "Nothing playing").launcherDetail,
         )
+    }
+
+    @Test
+    fun `an app that is still starting says so instead of nothing playing`() {
+        val starting = ProjectedApp("p", "CompactCast", ProjectedAppKind.MEDIA)
+        assertEquals("Starting...", starting.statusLine)
+        assertEquals("Starting...", starting.launcherDetail)
+        assertEquals("Starting...", starting.copy(status = "").statusLine)
     }
 
     @Test

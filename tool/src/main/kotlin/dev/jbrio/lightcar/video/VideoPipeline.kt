@@ -41,18 +41,52 @@ class VideoPipeline(
 
     private fun loop() {
         val renderer = CarCanvasRenderer(layout)
-        val encoder = H264Encoder(width, height, fps = fps, onCodecConfig = onCodecConfig)
+        var encoder: H264Encoder? = null
         val pixels = IntArray(width * height)
+        val sessionStartNanos = System.nanoTime()
+        var lastErrorAt = 0L
+        fun report(message: String) {
+            val now = System.nanoTime()
+            if (lastErrorAt == 0L || now - lastErrorAt > 3_000_000_000L) {
+                lastErrorAt = now
+                runCatching { onError(message) }
+            }
+        }
         try {
-            encoder.start()
-            val startNanos = System.nanoTime()
             while (running) {
-                val bitmap = renderer.render(stateProvider())
-                bitmap.getPixels(pixels, 0, width, 0, 0, width, height)
-                val i420 = YuvConverter.argbToI420(pixels, width, height)
-                val presentationTimeUs = (System.nanoTime() - startNanos) / 1_000
-                encoder.encode(i420, presentationTimeUs) { timestamp, data ->
-                    if (running) onFrame(timestamp, data)
+                try {
+                    val current = encoder ?: H264Encoder(
+                        width,
+                        height,
+                        fps = fps,
+                        onCodecConfig = onCodecConfig,
+                    ).also {
+                        it.start()
+                        encoder = it
+                    }
+                    val bitmap = renderer.render(stateProvider())
+                    bitmap.getPixels(pixels, 0, width, 0, 0, width, height)
+                    val i420 = YuvConverter.argbToI420(pixels, width, height)
+                    val presentationTimeUs = (System.nanoTime() - sessionStartNanos) / 1_000
+                    current.encode(i420, presentationTimeUs) { timestamp, data ->
+                        if (running) onFrame(timestamp, data)
+                    }
+                } catch (interrupted: InterruptedException) {
+                    throw interrupted
+                } catch (error: Throwable) {
+                    if (!running) break
+                    // Keep the projection alive: one bad frame, decode or
+                    // MediaCodec hiccup should recover instead of freezing the
+                    // car on a black screen until disconnect.
+                    report(error.message ?: error::class.simpleName ?: "Video pipeline failed")
+                    runCatching { encoder?.stop() }
+                    encoder = null
+                    try {
+                        Thread.sleep(250)
+                    } catch (interrupted: InterruptedException) {
+                        throw interrupted
+                    }
+                    continue
                 }
                 if (!running) break
                 try {
@@ -61,12 +95,12 @@ class VideoPipeline(
                     break
                 }
             }
+        } catch (_: InterruptedException) {
+            // Normal stop path.
         } catch (e: Throwable) {
-            // A stop interrupts the loop and closes the link; that is not a
-            // pipeline error worth showing to the user.
-            if (running) onError(e.message ?: e::class.simpleName ?: "Video pipeline failed")
+            if (running) report(e.message ?: e::class.simpleName ?: "Video pipeline failed")
         } finally {
-            encoder.stop()
+            runCatching { encoder?.stop() }
         }
     }
 }

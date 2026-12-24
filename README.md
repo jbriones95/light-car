@@ -28,18 +28,28 @@ the Light Car app protocol.
   cars with wide dash screens are respected.
 
 The first launch opens a short setup screen showing app, connection and audio
-status. It can be reopened later from **Home → Setup**.
+status. It can be reopened later from **Settings → Setup**.
+
+New to Light Car? The [easy guide](docs/USER_GUIDE.md) walks through
+installing, connecting and everyday use without the technical details.
+
+## Download
+
+The latest APK is attached to the [Releases](https://github.com/jbriones95/light-car/releases/latest)
+page. Release builds are signed with the public Light SDK development key, so
+uninstall any older copy signed with a different key before installing one.
 
 ## Quick start
 
 1. Install Light Car and at least one compatible app on the phone. Amp is the
    media app today.
-2. Open **Light Car → Connect**.
-   - **USB:** plug the phone into the car's Android Auto USB port and tap
-     **USB**. Accept the accessory prompt if one appears.
+2. On the Light Car home screen, tap the connection you want:
+   - **USB:** plug the phone into the car's Android Auto USB port. Light Car
+     opens it automatically; you can also tap **USB** on Home and then
+     **CONNECT**. Accept the accessory prompt if one appears.
    - **Wi-Fi:** join the head unit's Wi-Fi network (or a wireless Android Auto
-     adapter), find or enter its address, and tap **WI-FI**. The default port
-     is `5277`.
+     adapter), tap **Wi-Fi** on Home, find or enter the head unit address, and
+     tap **CONNECT**. The default port is `5277`.
 3. The first time projection starts, allow microphone access and Android's
    screen-capture prompt. Light Car needs these to send playback audio to the
    car.
@@ -129,7 +139,7 @@ checks and media timing.
 
 - Most factory head units expect a Google-issued certificate. Light Car ships
   with a self-signed one for open head units and some cars. If your car refuses
-  the connection, import a Google-signed PKCS#12 from **Connect → Certificate**.
+  the connection, import a Google-signed PKCS#12 from **Settings → Certificate**.
 - Wireless projection uses TCP port 5277 and is covered by loopback tests; it
   has not been verified against a wireless head unit or adapter here yet.
 - The app protocol is unauthenticated and intended for local, trusted Light

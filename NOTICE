@@ -19,6 +19,12 @@ included in the Light Car tool.
 - AARE - https://github.com/prototux/AARE - GNU GPL v3
 - WirelessAndroidAutoDongle - https://github.com/nisargjhaveri/WirelessAndroidAutoDongle - MIT
 
+## Icons
+
+The USB icon (`sdk/ui/src/main/res/drawable/ic_usb_white.xml`) is adapted
+from the Material Icons "usb" glyph by Google, licensed under the Apache
+License 2.0: https://github.com/google/material-design-icons
+
 ## Trademarks
 
 Android Auto is a trademark of Google LLC. Light Phone and LightOS are

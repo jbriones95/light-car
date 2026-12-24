@@ -35,11 +35,13 @@ import kotlinx.coroutines.launch
 const val CURRENT_SETUP_VERSION = 2
 val SETUP_VERSION_KEY = intPreferencesKey("setup_version")
 
+enum class SetupNext { Wifi, Usb, Drive }
+
 /**
  * Short first-run screen. Shows live status for apps, connection and car audio
- * with a single Done action. Also reachable later from Home.
+ * with a single Done action. Also reachable later from Settings.
  */
-class SetupScreen(sealedActivity: SealedLightActivity) : SimpleLightScreen<Unit>(sealedActivity) {
+class SetupScreen(sealedActivity: SealedLightActivity) : SimpleLightScreen<SetupNext>(sealedActivity) {
 
     @Composable
     override fun Content() {
@@ -47,44 +49,61 @@ class SetupScreen(sealedActivity: SealedLightActivity) : SimpleLightScreen<Unit>
         val drive by CarSessionController.driveUi.collectAsState()
         val session by CarSessionController.state.collectAsState()
         val carAudioActive by LightProjectionAudio.active.collectAsState()
+        val usbBusy by UsbAutoConnect.busy.collectAsState()
         val scope = rememberCoroutineScope()
 
-        fun finish() {
+        fun finish(next: SetupNext?) {
             scope.launch {
                 lightContext.dataStore.edit { prefs ->
                     prefs[SETUP_VERSION_KEY] = CURRENT_SETUP_VERSION
                 }
-                goBack()
+                goBack(next)
             }
         }
 
+        AutoConnectOnUsbAttachEffect(lightContext) { finish(SetupNext.Drive) }
+
         val appsDetail = when {
-            drive.apps.isEmpty() -> "Install Amp or another Light Car app"
+            drive.apps.isEmpty() -> "Install Amp or another compatible app"
             else -> drive.apps.joinToString(", ") { it.label }
         }
         val connectionDetail = when {
             session.isActive -> session.headline()
             session is CarSessionState.Failed -> "Connection failed"
+            usbBusy -> "Opening USB..."
             else -> "USB or Wi-Fi"
         }
         val audioDetail = when {
             carAudioActive -> "On"
             session is CarSessionState.Projecting -> "Available"
-            else -> "Asked on first connection"
+            else -> "Turns on when you project"
         }
 
         LightTheme(colors = themeColors) {
             LightScreenScaffold(
                 title = "SETUP",
-                onBack = { finish() },
+                onBack = { finish(null) },
                 bottomBar = {
                     LightBottomBar(
-                        items = listOf(
-                            LightBarButton.Text(
-                                text = "DONE",
-                                onClick = { finish() },
-                            ),
-                        ),
+                        items = if (session.isActive) {
+                            listOf(
+                                LightBarButton.Text(
+                                    text = "OPEN DRIVE",
+                                    onClick = { finish(SetupNext.Drive) },
+                                ),
+                            )
+                        } else {
+                            listOf(
+                                LightBarButton.Text(
+                                    text = "WI-FI",
+                                    onClick = { finish(SetupNext.Wifi) },
+                                ),
+                                LightBarButton.Text(
+                                    text = "USB",
+                                    onClick = { finish(SetupNext.Usb) },
+                                ),
+                            )
+                        },
                     )
                 },
             ) {

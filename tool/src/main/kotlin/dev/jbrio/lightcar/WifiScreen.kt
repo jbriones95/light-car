@@ -1,29 +1,26 @@
 package dev.jbrio.lightcar
 
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.lifecycle.viewModelScope
-import com.thelightphone.sdk.LightScreen
-import com.thelightphone.sdk.LightUsb
-import com.thelightphone.sdk.LightViewModel
 import com.thelightphone.sdk.SealedLightActivity
-import com.thelightphone.sdk.openBluetoothSettings
+import com.thelightphone.sdk.SimpleLightScreen
 import com.thelightphone.sdk.textentry.LightTextEditResult
 import com.thelightphone.sdk.ui.LightBarButton
 import com.thelightphone.sdk.ui.LightBottomBar
 import com.thelightphone.sdk.ui.LightIcons
-import com.thelightphone.sdk.ui.LightTextField
 import com.thelightphone.sdk.ui.LightText
 import com.thelightphone.sdk.ui.LightTextVariant
+import com.thelightphone.sdk.ui.LightTextField
 import com.thelightphone.sdk.ui.LightTheme
 import com.thelightphone.sdk.ui.LightThemeController
 import com.thelightphone.sdk.ui.verticalGridUnitsAsDp
@@ -32,39 +29,28 @@ import dev.jbrio.lightcar.car.AaTransport
 import dev.jbrio.lightcar.car.HeadUnitScanner
 import dev.jbrio.lightcar.car.PhoneCertificate
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private val HOST_KEY = stringPreferencesKey("last_head_unit_host")
 private val PORT_KEY = stringPreferencesKey("last_head_unit_port")
-
-/** Only a starting point: replaced by the current subnet's gateway when known. */
 private const val DEFAULT_HOST = "192.168.43.1"
 
-class ConnectViewModel : LightViewModel<Unit>() {
+class WifiViewModel : com.thelightphone.sdk.LightViewModel<Unit>() {
     val host = MutableStateFlow(DEFAULT_HOST)
     val port = MutableStateFlow(AaTransport.DEFAULT_PORT.toString())
     val status = MutableStateFlow<String?>(null)
-    /** Whether a car session is currently active (for enabling new attempts). */
-    val sessionActive = MutableStateFlow(CarSessionController.state.value.isActive)
-    /** One-shot flag telling the screen to open the Drive page. */
+    val busy = MutableStateFlow(false)
     val openDrive = MutableStateFlow(false)
     val localAddress = MutableStateFlow<String?>(null)
     val scanning = MutableStateFlow(false)
     val scanStatus = MutableStateFlow<String?>(null)
     val foundHosts = MutableStateFlow<List<String>>(emptyList())
-    val usbAttached = MutableStateFlow(false)
-    val usbLabel = MutableStateFlow<String?>(null)
     private var hostChosenByUser = false
 
     init {
-        viewModelScope.launch {
-            CarSessionController.state.collect { sessionActive.value = it.isActive }
-        }
         viewModelScope.launch {
             val addresses = withContext(Dispatchers.IO) { HeadUnitScanner.localIPv4Addresses() }
             localAddress.value = addresses.firstOrNull()
@@ -79,19 +65,13 @@ class ConnectViewModel : LightViewModel<Unit>() {
         host.value = value.trim()
     }
 
-    /**
-     * Restores the last host only if it still belongs to the phone's current
-     * subnet; otherwise uses the current network's gateway.
-     */
     fun restorePreferences(savedHost: String?, savedPort: String?) {
         viewModelScope.launch {
             val local = withContext(Dispatchers.IO) {
                 HeadUnitScanner.localIPv4Addresses().firstOrNull()
             }
             localAddress.value = local
-            if (!hostChosenByUser) {
-                host.value = HeadUnitScanner.preferredHost(savedHost, local)
-            }
+            if (!hostChosenByUser) host.value = HeadUnitScanner.preferredHost(savedHost, local)
             savedPort?.let { port.value = it }
         }
     }
@@ -100,23 +80,31 @@ class ConnectViewModel : LightViewModel<Unit>() {
         port.value = value.filter { it.isDigit() }
     }
 
+    fun clearStatus() {
+        if (!busy.value && !CarSessionController.state.value.isActive) status.value = null
+    }
+
     fun scanNetwork() {
         if (scanning.value) return
         viewModelScope.launch {
             scanning.value = true
-            scanStatus.value = "Scanning the network..."
+            scanStatus.value = "Scanning..."
             foundHosts.value = emptyList()
-            val hosts = withContext(Dispatchers.IO) { HeadUnitScanner.scan() }
+            val result = runCatching { withContext(Dispatchers.IO) { HeadUnitScanner.scan() } }
+            scanning.value = false
+            val hosts = result.getOrElse {
+                scanStatus.value = "Scan failed"
+                return@launch
+            }
             foundHosts.value = hosts
             scanStatus.value = when {
                 hosts.isEmpty() -> "No head unit found"
                 hosts.size == 1 -> {
                     setHost(hosts.first())
-                    null
+                    "Found ${hosts.first()}"
                 }
-                else -> null
+                else -> "${hosts.size} head units found"
             }
-            scanning.value = false
         }
     }
 
@@ -125,65 +113,40 @@ class ConnectViewModel : LightViewModel<Unit>() {
     }
 
     fun connect(pkcs12: ByteArray, password: String) {
-        if (CarSessionController.state.value.isActive) return
+        if (busy.value || CarSessionController.state.value.isActive) return
         viewModelScope.launch {
-            status.value = "Connecting..."
-            val result = withContext(Dispatchers.IO) {
-                CarSessionController.connect(
-                    host = host.value,
-                    port = port.value.toIntOrNull() ?: AaTransport.DEFAULT_PORT,
-                    pkcs12 = pkcs12,
-                    password = password,
-                )
-            }
-            result
-                .onSuccess {
-                    status.value = "Connected"
-                    openDrive.value = true
+            busy.value = true
+            try {
+                status.value = "Connecting..."
+                val result = withContext(Dispatchers.IO) {
+                    CarSessionController.connect(
+                        host = host.value,
+                        port = port.value.toIntOrNull() ?: AaTransport.DEFAULT_PORT,
+                        pkcs12 = pkcs12,
+                        password = password,
+                    )
                 }
-                .onFailure { status.value = it.message ?: "Connection failed" }
-        }
-    }
-
-    fun refreshUsb(usb: LightUsb) {
-        val accessory = usb.attachedAccessory
-        usbAttached.value = accessory != null
-        usbLabel.value = accessory?.label()
-    }
-
-    fun connectUsb(usb: LightUsb, pkcs12: ByteArray, password: String) {
-        if (CarSessionController.state.value.isActive) return
-        viewModelScope.launch {
-            status.value = "Opening USB..."
-            val connection = withContext(Dispatchers.IO) { usb.openAccessory() }
-            if (connection == null) {
-                status.value = "No USB accessory"
-                return@launch
+                result
+                    .onSuccess {
+                        status.value = "Connected"
+                        openDrive.value = true
+                    }
+                    .onFailure { status.value = it.message ?: "Connection failed" }
+            } finally {
+                busy.value = false
             }
-            if (CarSessionController.state.value.isActive) {
-                runCatching { connection.close() }
-                return@launch
-            }
-            CarSessionController.connectUsb(connection, pkcs12, password)
-                .onSuccess {
-                    status.value = "Connected"
-                    openDrive.value = true
-                }
-                .onFailure {
-                    connection.close()
-                    status.value = it.message ?: "USB connection failed"
-                }
         }
     }
 }
 
-class ConnectScreen(sealedActivity: SealedLightActivity) :
-    LightScreen<Unit, ConnectViewModel>(sealedActivity) {
+/** Wireless-only connection settings and scan. */
+class WifiScreen(sealedActivity: SealedLightActivity) :
+    com.thelightphone.sdk.LightScreen<Unit, WifiViewModel>(sealedActivity) {
 
-    override val viewModelClass: Class<ConnectViewModel>
-        get() = ConnectViewModel::class.java
+    override val viewModelClass: Class<WifiViewModel>
+        get() = WifiViewModel::class.java
 
-    override fun createViewModel(): ConnectViewModel = ConnectViewModel()
+    override fun createViewModel(): WifiViewModel = WifiViewModel()
 
     @Composable
     override fun Content() {
@@ -191,26 +154,20 @@ class ConnectScreen(sealedActivity: SealedLightActivity) :
         val host by viewModel.host.collectAsState()
         val port by viewModel.port.collectAsState()
         val status by viewModel.status.collectAsState()
+        val busy by viewModel.busy.collectAsState()
         val openDrive by viewModel.openDrive.collectAsState()
         val localAddress by viewModel.localAddress.collectAsState()
         val scanning by viewModel.scanning.collectAsState()
         val scanStatus by viewModel.scanStatus.collectAsState()
         val foundHosts by viewModel.foundHosts.collectAsState()
-        val usbAttached by viewModel.usbAttached.collectAsState()
-        val usbLabel by viewModel.usbLabel.collectAsState()
         val scope = rememberCoroutineScope()
 
-        LaunchedEffect(Unit) {
-            CarSessionController.setLogFile(java.io.File(lightContext.filesDir, "connection.log"))
-            val prefs = lightContext.dataStore.data.first()
-            viewModel.restorePreferences(prefs[HOST_KEY], prefs[PORT_KEY])
-        }
+        AutoConnectOnUsbAttachEffect(lightContext) { navigateTo(::DriveScreen) }
 
         LaunchedEffect(Unit) {
-            while (isActive) {
-                viewModel.refreshUsb(lightContext.usb)
-                delay(2_000)
-            }
+            viewModel.clearStatus()
+            val prefs = lightContext.dataStore.data.first()
+            viewModel.restorePreferences(prefs[HOST_KEY], prefs[PORT_KEY])
         }
 
         LaunchedEffect(openDrive) {
@@ -220,28 +177,33 @@ class ConnectScreen(sealedActivity: SealedLightActivity) :
             }
         }
 
+        fun connect() {
+            scope.launch {
+                lightContext.dataStore.edit { prefs ->
+                    prefs[HOST_KEY] = host
+                    prefs[PORT_KEY] = port
+                }
+            }
+            viewModel.connect(
+                PhoneCertificate.bytes(
+                    lightContext.filesDir,
+                    lightContext.readAsset(AaTls.KEYSTORE_ASSET),
+                ),
+                PhoneCertificate.password(lightContext.filesDir),
+            )
+        }
+
         LightTheme(colors = themeColors) {
             LightScreenScaffold(
-                title = "CONNECT",
+                title = "WI-FI",
                 onBack = { goBack() },
                 bottomBar = {
                     LightBottomBar(
                         items = listOf(
                             LightBarButton.Text(
-                                text = "USB",
-                                onClick = { viewModel.connectUsb(lightContext.usb, certificateBytes(), certificatePassword()) },
-                            ),
-                            LightBarButton.Text(
-                                text = "WI-FI",
-                                onClick = {
-                                    scope.launch {
-                                        lightContext.dataStore.edit { prefs ->
-                                            prefs[HOST_KEY] = host
-                                            prefs[PORT_KEY] = port
-                                        }
-                                    }
-                                    viewModel.connect(certificateBytes(), certificatePassword())
-                                },
+                                text = "CONNECT",
+                                enabled = !busy,
+                                onClick = { connect() },
                             ),
                         ),
                     )
@@ -254,16 +216,6 @@ class ConnectScreen(sealedActivity: SealedLightActivity) :
                         modifier = Modifier.padding(top = 0.75f.verticalGridUnitsAsDp()),
                     )
                 }
-
-                LightMenuRow(
-                    title = "USB",
-                    icon = LightIcons.ARROW_DOWN,
-                    detail = if (usbAttached) usbLabel ?: "Accessory attached" else "No accessory",
-                    showArrow = false,
-                    onClick = { viewModel.connectUsb(lightContext.usb, certificateBytes(), certificatePassword()) },
-                )
-
-                Spacer(modifier = Modifier.height(1.25f.verticalGridUnitsAsDp()))
 
                 LightTextField(
                     label = "HEAD UNIT ADDRESS",
@@ -316,32 +268,7 @@ class ConnectScreen(sealedActivity: SealedLightActivity) :
                         onClick = { viewModel.setHost(found) },
                     )
                 }
-
-                Spacer(modifier = Modifier.height(1f.verticalGridUnitsAsDp()))
-                LightRule()
-                LightMenuRow(
-                    title = "Certificate",
-                    icon = LightIcons.SETTINGS,
-                    detail = PhoneCertificate.label(lightContext.filesDir),
-                    onClick = { navigateTo(::CertificateScreen) },
-                )
-                LightMenuRow(
-                    title = "Bluetooth",
-                    icon = LightIcons.BLUETOOTH,
-                    showArrow = false,
-                    onClick = { scope.launch { openBluetoothSettings() } },
-                )
             }
         }
     }
-
-    private fun certificateBytes(): ByteArray =
-        PhoneCertificate.bytes(
-            lightContext.filesDir,
-            lightContext.readAsset(AaTls.KEYSTORE_ASSET),
-        )
-
-    private fun certificatePassword(): String = PhoneCertificate.password(lightContext.filesDir)
 }
-
-

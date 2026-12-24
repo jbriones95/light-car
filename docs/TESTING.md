@@ -34,9 +34,10 @@ The result is `tool/build/outputs/apk/debug/tool-debug.apk`.
 
 3. Connect to the car:
    - **USB:** plug into the car's Android Auto USB port. The system may ask to
-     allow USB accessory access. In Light Car, open **Connect → USB**.
-   - **Wi-Fi:** join the head unit's Wi-Fi network or adapter. Open
-     **Connect**, find or enter the head unit address, and tap **WI-FI**.
+     allow USB accessory access and Light Car opens it automatically, or tap
+     **USB** on Home and **CONNECT**.
+   - **Wi-Fi:** join the head unit's Wi-Fi network or adapter, tap **Wi-Fi** on
+     Home, find or enter the head unit address, and tap **CONNECT**.
 
    Note: `adb` over USB is unavailable while the phone is in USB accessory
    mode. Restart the adb server after unplugging if the device disappears:
@@ -83,9 +84,8 @@ Useful lines:
 - `LightProjectionAudio: phone media volume muted while car audio is active` —
   phone speaker mute is active
 
-Light Car also writes its connection log to `files/connection.log` inside the
-app (open **Connection log** from Home or **Connection log** on the Drive
-session page).
+The connection log is written to `files/connection.log` inside the app (open
+**Connection log** from **Settings** or from the Drive session page).
 
 ## Common issues
 
@@ -102,7 +102,7 @@ session page).
 **The car refuses the connection**
 
 Most production head units expect a Google-signed phone certificate. Open
-**Connect → Certificate** to download or remove an imported certificate, or
+**Settings → Certificate** to download or remove an imported certificate, or
 check the connection log for TLS/auth messages.
 
 **Audio still plays on the phone**

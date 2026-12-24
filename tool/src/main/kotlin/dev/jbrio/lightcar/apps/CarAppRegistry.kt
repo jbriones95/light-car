@@ -105,16 +105,19 @@ object CarAppRegistry {
             scope = newScope
             jobs = listOf(
                 newScope.launch {
-                    refreshInstalled()
+                    runCatching { refreshInstalled() }
+                        .onFailure { logWarn("Initial discovery failed: ${it.message}") }
                     while (isActive) {
-                        poll()
+                        runCatching { poll() }
+                            .onFailure { logWarn("App poll failed: ${it.message}") }
                         delay(if (isMapPageVisible()) FAST_MAP_POLL_MS else POLL_MS)
                     }
                 },
                 newScope.launch {
                     while (isActive) {
                         delay(REDISCOVER_MS)
-                        refreshInstalled()
+                        runCatching { refreshInstalled() }
+                            .onFailure { logWarn("Rediscovery failed: ${it.message}") }
                     }
                 },
             )
@@ -206,9 +209,10 @@ object CarAppRegistry {
 
     private fun refreshInstalled() {
         val host = host ?: return
-        val discovered = runCatching { host.discover() }.getOrElse { error ->
-            logWarn("Discovery failed: ${error.message}")
-            emptyList()
+        val discovered = runCatching { host.discover() }.getOrNull() ?: run {
+            // A transient discovery failure must not unbind every working app.
+            logWarn("Discovery failed; keeping existing apps")
+            return
         }
         val removed = mutableListOf<CarAppConnection>()
         val added = mutableListOf<CarAppConnection>()
@@ -222,18 +226,41 @@ object CarAppRegistry {
                     iterator.remove()
                 }
             }
-            discovered.forEach { info ->
-                if (info.packageName !in clients) {
-                    val client = host.connect(info).also { it.connect() }
+        }
+        discovered.forEach { info ->
+            val alreadyBound = synchronized(lock) { info.packageName in clients }
+            if (alreadyBound) return@forEach
+            val client = runCatching { host.connect(info) }.getOrNull() ?: run {
+                logWarn("Could not bind ${info.packageName}; will retry")
+                return@forEach
+            }
+            val connected = runCatching {
+                client.connect()
+                true
+            }.getOrDefault(false)
+            if (!connected) {
+                runCatching { client.disconnect() }
+                logWarn("Could not connect ${info.packageName}; will retry")
+                return@forEach
+            }
+            val adopted = synchronized(lock) {
+                if (info.packageName in clients || host !== this.host) {
+                    false
+                } else {
                     clients[info.packageName] = client
                     added += client
-                    logInfo("Discovered Light Car app: ${info.label} (${info.packageName}, ${info.kind})")
+                    true
                 }
+            }
+            if (adopted) {
+                logInfo("Discovered Light Car app: ${info.label} (${info.packageName}, ${info.kind})")
+            } else {
+                runCatching { client.disconnect() }
             }
         }
         if (removed.isNotEmpty()) {
             removed.forEach {
-                it.disconnect()
+                runCatching { it.disconnect() }
                 synchronized(lock) { mapImages.remove(it.info.packageName) }
             }
         }
@@ -242,14 +269,20 @@ object CarAppRegistry {
 
     private fun poll() {
         val snapshot = synchronized(lock) { clients.values.toList() }
-        snapshot.forEach { it.requestState() }
+        snapshot.forEach { client ->
+            runCatching { client.requestState() }
+                .onFailure { logWarn("State request failed for ${client.info.packageName}: ${it.message}") }
+        }
         publish()
     }
 
     private fun publish() {
         val apps = synchronized(lock) {
-            clients.values.map { map(it.info, it.state.value) }
-                .sortedBy { it.label.lowercase() }
+            clients.values.mapNotNull { client ->
+                runCatching { map(client.info, client.state.value) }
+                    .onFailure { logWarn("Could not read ${client.info.packageName}: ${it.message}") }
+                    .getOrNull()
+            }.sortedBy { it.label.lowercase() }
         }
         if (apps == lastPublished) return
         val summaryChanged = apps.map { Triple(it.packageName, it.statusLine, it.title) } !=
@@ -271,19 +304,21 @@ object CarAppRegistry {
         // so ProjectedApp equality stays cheap and stable between 500 ms polls.
         val mapImage: ByteArray?
         val mapMime: String
-        if (state.mapRevision == 0) {
+        val incoming = state.mapImage
+        if (state.mapRevision <= 0 || !state.ready || incoming == null || incoming.isEmpty()) {
             mapImage = null
             mapMime = ""
+            synchronized(lock) { mapImages.remove(info.packageName) }
         } else {
             val cached = synchronized(lock) { mapImages[info.packageName] }
-            if (cached != null && cached.revision == state.mapRevision) {
+            if (cached != null && cached.revision == state.mapRevision && cached.mime == state.mapMime) {
                 mapImage = cached.bytes
                 mapMime = cached.mime
             } else {
-                mapImage = state.mapImage
+                mapImage = incoming
                 mapMime = state.mapMime
                 synchronized(lock) {
-                    mapImages[info.packageName] = CachedMap(state.mapRevision, mapImage, mapMime)
+                    mapImages[info.packageName] = CachedMap(state.mapRevision, incoming, mapMime)
                 }
             }
         }

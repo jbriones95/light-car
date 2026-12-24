@@ -138,31 +138,51 @@ implementations are no-ops, so older handlers keep working.
 
 ## Projected UI
 
-- **Launcher:** header, `APPS`, app count/status line, then one row per app
-  with its kind icon, name and a one-line status or now-playing summary.
-  Touching a row opens the app. Rows are limited to what fits above the bar.
-- **Media now playing:** app name, title, artist/album/status, progress bar and
-  times. Bottom bar: `BACK`, `PREV`, `PLAY/PAUSE`, `NEXT`, `LIBRARY`.
-- **Media library:** up to the visible rows of the item list. Tapping a row
-  sends `play_item` with its index; `PLAYER` returns to now playing.
-- **Navigation map:** app-supplied map frame as the background, with a
-  guidance band (`status`, `title`, `subtitle`, `album`). Bottom bar:
-  `BACK`, `SEARCH`, `START/STOP` (`toggle`), `NEXT` (`next`). Before a frame
-  arrives the center reads `STARTING MAP...`.
-- **Navigation search:** query line and a 36-key keyboard (0-9, A-Z). Bottom
-  bar: `CANCEL`, `SPACE`, `DEL`, `SEARCH`. Submitting sends `search` and opens
-  the results page.
-- **Navigation results:** query heading, app status and up to the visible
-  result rows. Tapping a row sends `select_result` and returns to the map;
-  bottom-bar taps return to the keyboard with the query preserved.
-- **Other app:** app label, title, subtitle and status with a single Back
-  control.
+- **Launcher:** centered clock, `Apps` heading with connection and app count,
+  then one row per app with its kind icon, mixed-case name, one-line
+  status/now-playing summary and a chevron. Touching a row opens the app.
+  Rows are limited to what fits above the bottom edge.
+- **Media now playing:** title, artist/album, status and a thin progress bar
+  with times. Bottom bar: `BACK`, `PREV`, `PLAY/PAUSE`, `NEXT`, `LIBRARY`.
+- **Media library:** `Library` heading, item count (and shuffle state), and
+  up to the visible rows of the item list. Tapping a row sends `play_item`;
+  `PLAYER` returns to now playing.
+- **Navigation map:** full-bleed app map frame with a top scrim carrying the
+  clock, turn glyph, instruction and detail line, map attribution and a
+  speed/limit pill. Bottom bar: `BACK`, `SEARCH`, `START/STOP` (`toggle`),
+  `NEXT` (`next`). While no frame is available the centre shows
+  `Starting map…` / `Waiting for the map…` or the app's error.
+- **Navigation search:** query field with a caret and a QWERTY keyboard
+  (number row `1-0`, `QWERTYUIOP`, centred `ASDFGHJKL`, and `ZXCVBNM` flanked
+  by `-` and delete on its edges; each drawn keycap has a larger full-cell touch
+  target). Bottom bar: `CANCEL`, `SPACE`, `SEARCH` (`SEARCH` is disabled while
+  the query is empty). Submitting sends `search` and opens the results page.
+- **Navigation results:** query heading, status/count line when results exist,
+  and up to the visible result rows. Tapping a row sends `select_result` and
+  returns to the map; `BACK` returns to the keyboard with the query preserved.
+- **Other app:** app title, subtitle and status with a single Back control.
 - Steering-wheel keys work on media pages and on the navigation map page.
   Back from navigation search or results steps back a page first.
 
-All pages are laid out inside the head unit's content rectangle. Touch
-hit-testing shares the same geometry as the renderer; raw touch-panel
+All pages are laid out inside the head unit's content rectangle. The map image
+is full-bleed inside that rectangle while text keeps its padding; touch
+hit-testing shares the same geometry as the renderer, and raw touch-panel
 coordinates are mapped into the video frame first.
+
+### Projection reliability
+
+`project_start` is sent when the navigation map page opens and retried when
+an app finishes binding or becomes ready. Leaving the map page (search,
+results, launcher, switching app or disconnecting) sends `project_stop`;
+returning to it restarts frames and resends the visible viewport. The frame
+cache drops frames when an app is not ready, resets `mapRevision`, or sends no
+bytes, so a stopped map never freezes on the car screen.
+
+Renderer exceptions draw a safe fallback frame, and the video pipeline
+recreates its H.264 encoder after a bad frame or codec error instead of ending
+projection. Transient discovery, bind or state-request failures and unexpected
+input errors are isolated so one bad app or frame does not stop polling or end
+the session.
 
 ## Car audio
 

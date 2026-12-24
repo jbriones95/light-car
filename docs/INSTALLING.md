@@ -1,5 +1,11 @@
 # Installing Light Car
 
+## Download the APK
+
+Download the latest APK from the
+[Releases](https://github.com/jbriones95/light-car/releases/latest) page and
+copy it to the phone, or install it with one of the methods below.
+
 ## With adb
 
 This is the simplest option for a development build:

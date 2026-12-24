@@ -61,6 +61,18 @@ class ProjectedMapInputTest {
     }
 
     @Test
+    fun `map gestures work across the full content width including side padding`() {
+        val gesture = ProjectedMapGesture()
+        val x = m.left - m.unit * 0.02f
+        assertNull(gesture.onPress(1, x, mapY, 1_000L, m))
+        val events = gesture.onMove(listOf(MapTouchPoint(1, x + 60f, mapY + 20f)), m)
+        assertIs<MapGestureEvent.Scroll>(events.single())
+        gesture.onRelease(1)
+        // Outside the content rectangle still ignores the touch.
+        assertNull(gesture.onPress(1, m.contentLeft - 5f, mapY, 1_000L, m))
+    }
+
+    @Test
     fun `control bar touches are not map gestures`() {
         val gesture = ProjectedMapGesture()
         val barY = (m.tabTop + m.tabBottom) / 2f

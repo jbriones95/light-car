@@ -39,9 +39,11 @@ class LogScreen(sealedActivity: SealedLightActivity) : SimpleLightScreen<Unit>(s
         var persisted by remember { mutableStateOf<List<String>>(emptyList()) }
         val timeFormat = remember { SimpleDateFormat("HH:mm:ss", Locale.US) }
 
+        AutoConnectOnUsbAttachEffect(lightContext) { navigateTo(::DriveScreen) }
+
         LaunchedEffect(Unit) {
             CarSessionController.setLogFile(File(lightContext.filesDir, "connection.log"))
-            persisted = CarSessionController.persistedLog()
+            persisted = CarSessionController.persistedLog().takeLast(MAX_LOG_LINES)
         }
 
         LightTheme(colors = themeColors) {
@@ -63,7 +65,7 @@ class LogScreen(sealedActivity: SealedLightActivity) : SimpleLightScreen<Unit>(s
                     )
                     Spacer(modifier = Modifier.height(1f.verticalGridUnitsAsDp()))
                     if (liveLogs.isNotEmpty()) {
-                        liveLogs.forEach { line ->
+                        liveLogs.takeLast(MAX_LOG_LINES).forEach { line ->
                             LightText(
                                 text = "${timeFormat.format(Date(line.timeMs))} ${line.level} ${line.text}",
                                 variant = LightTextVariant.Fine,
@@ -88,3 +90,5 @@ class LogScreen(sealedActivity: SealedLightActivity) : SimpleLightScreen<Unit>(s
         }
     }
 }
+
+private const val MAX_LOG_LINES = 120

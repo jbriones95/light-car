@@ -113,6 +113,41 @@ fun LightMenuRow(
     }
 }
 
+/** Non-interactive row for a status or setting that is currently fixed. */
+@Composable
+fun LightInfoRow(
+    title: String,
+    icon: LightIconConfiguration? = null,
+    detail: String? = null,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 1f.verticalGridUnitsAsDp()),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (icon != null) {
+            LightIcon(
+                icon = icon,
+                size = 2f,
+                modifier = Modifier.padding(end = 1f.gridUnitsAsDp()),
+                contentDescription = null,
+            )
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            LightText(text = title.uppercase(), variant = LightTextVariant.Copy)
+            if (!detail.isNullOrBlank()) {
+                LightText(
+                    text = detail,
+                    variant = LightTextVariant.Fine,
+                    lighten = true,
+                    modifier = Modifier.padding(top = 0.15f.verticalGridUnitsAsDp()),
+                )
+            }
+        }
+    }
+}
+
 @Composable
 fun LightRule(modifier: Modifier = Modifier) {
     Spacer(

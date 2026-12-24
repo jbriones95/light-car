@@ -34,6 +34,7 @@ class AboutScreen(sealedActivity: SealedLightActivity) :
     @Composable
     override fun Content() {
         val themeColors by LightThemeController.colors.collectAsState()
+        AutoConnectOnUsbAttachEffect(lightContext) { navigateTo(::DriveScreen) }
         LightTheme(colors = themeColors) {
             LightScreenScaffold("ABOUT", onBack = { goBack() }) {
                 Row(
@@ -57,7 +58,7 @@ class AboutScreen(sealedActivity: SealedLightActivity) :
                 AboutRow("Link", "USB or Wi-Fi (TCP 5277), with TLS, H.264 video and PCM audio.")
                 AboutRow(
                     "License",
-                    "Light SDK MIT · Light Car GPL-3.0\n" +
+                    "Light SDK is MIT licensed. Light Car is GPL-3.0.\n" +
                         "Protocol references: AASDK, OpenAuto, AARE, WirelessAndroidAutoDongle.\n" +
                         "Not affiliated with Google or Light.",
                 )

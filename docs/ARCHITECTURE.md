@@ -29,14 +29,17 @@ car canvas.
 | `car/PhoneCertificate.kt` | Loads the bundled or imported phone certificate |
 | `CarSessionController.kt` | Process-wide session owner, UI state cleanup, touch/key dispatch and app navigation state |
 | `apps/CarAppRegistry.kt` | Runtime discovery, binding, polling and commands for Light Car protocol apps |
+| `UsbAutoConnect.kt` | Process-wide handler that opens a newly attached USB accessory and starts a session from any screen |
 | `DriveUi.kt` | Shared UI model, projected metrics, hit zones and keyboard geometry |
 | `ProjectedMapInput.kt` | Map pan/pinch/double-tap gesture recognition and visible map viewport calculation |
-| `Components.kt` | Shared Light styles: screen scaffold, menu rows, section labels, primary action row and pager |
-| `HomeScreen.kt` | Status, primary action and navigation hub |
-| `SetupScreen.kt` | Compact first-run status screen for apps, connection and audio |
-| `ConnectScreen.kt` | USB and wireless connection options, certificate entry and Bluetooth settings |
-| `DriveScreen.kt` | Projected app pages, session controls and video pipeline lifetime |
-| `AboutScreen.kt`, `LogScreen.kt`, `CertificateScreen.kt` | Info, persisted connection log and certificate management |
+| `Components.kt` | Shared Light styles: screen scaffold, menu/info rows, primary action row and pager |
+| `HomeScreen.kt` | Centered connection status and bottom bar for Wi-Fi, USB and Settings |
+| `SetupScreen.kt` | First-run checklist with Wi-Fi/USB connection choices |
+| `WifiScreen.kt` | Wireless-only settings: head unit address/port, scan and connect |
+| `UsbScreen.kt` | USB-only accessory status and connect action |
+| `DriveScreen.kt` | Projected app pages, scrollable session status and actions |
+| `SettingsScreen.kt` | Settings list: Setup, Connection log, Certificate, About |
+| `AboutScreen.kt`, `LogScreen.kt`, `CertificateScreen.kt` | Info, recent connection log and certificate management |
 | `video/CarCanvasRenderer.kt` | Draws the projected launcher, media, library, navigation and other-app pages |
 | `video/H264Encoder.kt` | MediaCodec H.264 encoder fed with I420 frames |
 | `video/H264AnnexB.kt` | AVCC-to-Annex-B conversion, SPS/PPS handling and IDR detection |
@@ -117,17 +120,23 @@ page.
 
 The phone and car screens share `DriveUiState`:
 
-- **Launcher:** discovered apps with their kind icon, label and a one-line
-  status/now-playing summary.
-- **Media:** now-playing page with title, artist/album, progress, and a
-  five-zone bar: `BACK`, `PREV`, `PLAY/PAUSE`, `NEXT`, `LIBRARY/PLAYER`.
-  The library page lists up to the visible rows of the app's items; tapping a
-  row sends `play_item`.
-- **Navigation:** map page with an app-supplied JPEG background, guidance band
-  and a four-zone bar (`BACK`, `SEARCH`, `START/STOP`, `NEXT`); an on-car
-  address keyboard page; and a results page whose rows select a destination.
-  Drags, pinch and double-tap send map commands, and the visible viewport is
-  calculated from the projection layout.
+- **Launcher:** centered clock, `Apps` heading with connection/count and plain
+  rows with kind icon, mixed-case name, one-line status/now-playing summary
+  and chevron.
+- **Media:** now-playing page with large mixed-case title, artist/album,
+  status and a timeline anchored just above the transport bar (with a playhead
+  dot and hour-aware times when an episode runs past an hour), plus a five-zone
+  bar: `BACK`, `PREV`, a filled primary `PLAY/PAUSE` button, `NEXT`,
+  `LIBRARY/PLAYER`. Empty and starting pages use the app's own name. The
+  library page lists up to the visible rows of the app's items with the active
+  row highlighted; tapping a row sends `play_item`.
+- **Navigation:** full-bleed app-supplied JPEG map with a soft top scrim,
+  centered clock, large turn glyph/instruction/detail, attribution and speed
+  pill, plus a four-zone bar (`BACK`, `SEARCH`, a filled primary `START/STOP`,
+  `NEXT`); an on-car address search page with a QWERTY keyboard (number row
+  plus staggered letter rows on rounded keycaps) and a results page whose rows
+  select a destination. Drags, pinch and double-tap send map commands, and the
+  visible viewport is calculated from the projection layout.
 - **Other apps:** title, subtitle and status text with a Back control.
 
 Everything is drawn inside the content rectangle from the head unit's selected
@@ -136,10 +145,15 @@ video configuration (margins and insets are excluded). `ProjectedMetrics` and
 coordinates first go through `HeadUnitTouchMapper` to convert the head unit's
 touch panel coordinates into video frame coordinates.
 
-The video pipeline runs on its own thread: Canvas render → YUV conversion →
-`MediaCodec` H.264 → `AaSession.offerVideoFrame`. Stopping the pipeline
-interrupts and joins it off the main thread; expected disconnect exceptions are
-not shown as errors.
+`CarSessionController` owns the video pipeline for the duration of a projection
+session, not for the lifetime of a screen, so moving to Setup, Settings or the
+log does not freeze the car display. `project_start` is sent only while the map
+page is visible and retried as the app becomes bound and ready; leaving the map
+page sends `project_stop`. Map-frame decode failures drop the cached frame,
+and renderer or encoder errors fall back to a safe frame and recreate the
+encoder instead of ending projection. Pipeline errors are kept in
+`DriveUiState.videoError` and shown on the Session page. `DriveScreen` mirrors
+the shared UI state and requests car-audio consent when projection starts.
 
 ## Car audio
 
@@ -183,20 +197,24 @@ contract and developer steps.
 
 ## UI organisation
 
-- **Home** shows the current connection state (or app readiness), one primary
-  action (Connect or Open drive screen), and three rows: Setup, Connection log
-  and About.
-- **Setup** is a single compact screen shown once on a fresh install. It shows
-  live Apps, Connection and Audio rows with a Done action. Its
-  `setup_version` is stored in DataStore; finishing records the current
-  version, and the screen stays available from Home.
-- **Connect** lists USB first, then wireless address fields and network scan,
-  then Certificate and Bluetooth. After a successful connection attempt it
-  opens the Drive screen; it does not bounce back when you return to it after
-  disconnecting.
-- **Drive** has two pages: the projected app view/launcher and a session page
-  with chime, car-audio status, Disconnect and the connection log. Leaving the
-  Drive screen with a live session disconnects cleanly.
+- **Home** is one centered status view: Wi-Fi/connection icon, state headline
+  (with an arrow to the Drive screen when a session is active), and one detail
+  line. Its three-icon bottom bar opens **Wi-Fi**, **USB** and **Settings**.
+- **Settings** lists Setup, Connection log, Certificate and About.
+- **Setup** opens once on a fresh install with live Apps, Connection and Audio
+  rows. Its bottom bar offers **Wi-Fi** and **USB** (or **Open Drive** if a
+  session is already active). Back returns to Home. Completing or dismissing it
+  records `setup_version` in DataStore, and the screen stays available from
+  Settings.
+- **Wi-Fi** is wireless-only: head unit address, port, local address, network
+  scan and Connect. **USB** is USB-only: accessory status and Connect. Plugging
+  a USB accessory in from any screen still auto-connects and opens Drive.
+- **Drive** has two pages: the projected app preview (scrollable launcher and
+  library, navigation preview) and a Session page with status, the car-audio
+  state, test chime, Connect/Disconnect and the connection log. Audio consent
+  is requested when projection starts, not every time the page is shown.
+- **Certificate** and **Log** are single-purpose pages; the log keeps only the
+  most recent lines.
 
 ## Further reading
 

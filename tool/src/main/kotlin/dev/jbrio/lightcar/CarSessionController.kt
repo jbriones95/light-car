@@ -16,17 +16,24 @@ import dev.jbrio.lightcar.car.CarVideoFrame
 import dev.jbrio.lightcar.car.HeadUnitTouchMapper
 import dev.jbrio.lightcar.car.PhoneCertificate
 import dev.jbrio.lightcar.car.ProjectionLayout
+import dev.jbrio.lightcar.video.VideoPipeline
+import com.thelightphone.sdk.LightCallAudio
+import com.thelightphone.sdk.LightSdkApplication
 import com.thelightphone.sdk.LightUsbAccessoryConnection
 import java.io.File
 import javax.net.ssl.KeyManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Process-wide projection session shared by the tool's screens.
@@ -38,8 +45,10 @@ object CarSessionController {
     private const val TAG = "LightCar"
     private val lock = Any()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    @Volatile
     private var session: AaSession? = null
     private var collectors: List<Job> = emptyList()
+    private var videoJob: Job? = null
     private var logFile: File? = null
 
     /** Called when a projection session ends, so the tool can stop car audio capture. */
@@ -55,6 +64,14 @@ object CarSessionController {
     /** Recognizes pan/pinch/double-tap on the projected map page. */
     private val mapGesture = ProjectedMapGesture()
 
+    /**
+     * App package whose projected map page was started with project_start.
+     * Null while the car is on the launcher/search/results or before the app
+     * accepted the command; updateApps retries once the app is bound/ready.
+     */
+    @Volatile
+    private var projectedMapPackage: String? = null
+
     val driveUi = MutableStateFlow(DriveUiState())
 
     fun connect(
@@ -69,7 +86,7 @@ object CarSessionController {
             host = host.trim(),
             port = port,
             keyManager = keyManagerFor(pkcs12, password),
-            onInput = ::handleInput,
+            onInput = ::safeHandleInput,
             onCarAudio = ::handleCarAudio,
             onLogLine = ::appendLog,
             certificateNote = certificateNote(pkcs12, password),
@@ -85,12 +102,17 @@ object CarSessionController {
         val newSession = AaSession.usb(
             connection = connection,
             keyManager = keyManagerFor(pkcs12, password),
-            onInput = ::handleInput,
+            onInput = ::safeHandleInput,
             onCarAudio = ::handleCarAudio,
             onLogLine = ::appendLog,
             certificateNote = certificateNote(pkcs12, password),
         )
         attach(newSession)
+    }
+
+    private fun safeHandleInput(event: AaInputEvent) {
+        runCatching { handleInput(event) }
+            .onFailure { Log.e(TAG, "Could not handle car input", it) }
     }
 
     private fun keyManagerFor(pkcs12: ByteArray, password: String): KeyManager =
@@ -133,6 +155,7 @@ object CarSessionController {
             // Tear down any previous session before adopting this one.
             disconnect(quiet = true, reason = "Reconnecting")
             session = newSession
+            projectedMapPackage = null
             mapGesture.reset()
             driveUi.update {
                 it.copy(
@@ -142,6 +165,7 @@ object CarSessionController {
                     navQuery = "",
                     connection = "Connecting",
                     detail = "",
+                    videoError = "",
                 )
             }
             val stateJob = scope.launch {
@@ -171,8 +195,10 @@ object CarSessionController {
 
     private suspend fun onSessionState(source: AaSession, carState: CarSessionState) {
         var terminal = false
+        var wasProjecting = false
         synchronized(lock) {
             if (session !== source) return
+            wasProjecting = _state.value is CarSessionState.Projecting
             if (carState is CarSessionState.Failed) {
                 Log.e(TAG, "state: ${carState.headline()} ${carState.reason}", source.lastFailure)
             } else {
@@ -184,7 +210,83 @@ object CarSessionController {
             }
             terminal = carState is CarSessionState.Stopped || carState is CarSessionState.Failed
         }
-        if (terminal) finalizeEndedSession(source, carState)
+        if (terminal) {
+            finalizeEndedSession(source, carState)
+            return
+        }
+        if (carState.isActive) {
+            runCatching { LightCallAudio.start(LightSdkApplication.appContext) }
+        }
+        if (carState is CarSessionState.Projecting) {
+            if (!wasProjecting) {
+                // One audible confirmation per projection start, once the
+                // audio channels have had a moment to come up.
+                scope.launch {
+                    delay(500)
+                    if (session === source && _state.value is CarSessionState.Projecting) {
+                        runCatching { source.sendSystemAudio(CarAudio.chime()) }
+                    }
+                }
+            }
+            ensureVideoPipeline(source)
+            // The video channel became ready; make sure an already open map
+            // page has its frame stream and visible viewport.
+            val state = driveUi.value
+            val opened = state.openedApp
+            if (opened?.kind == ProjectedAppKind.NAVIGATION && state.navPage == NavPage.Map) {
+                ensureMapProjection(opened.packageName, alwaysViewport = true)
+            }
+        } else {
+            stopVideoPipeline()
+        }
+    }
+
+    /** Renders and encodes the projected screen for the whole projection, not one screen's lifetime. */
+    private fun ensureVideoPipeline(source: AaSession) {
+        synchronized(lock) {
+            if (videoJob != null) return
+            if (session !== source || _state.value !is CarSessionState.Projecting) return
+            val layout = projectionLayout()
+            driveUi.update { it.copy(videoError = "") }
+            videoJob = scope.launch(Dispatchers.Default) {
+                val pipeline = VideoPipeline(
+                    width = layout.width,
+                    height = layout.height,
+                    layout = layout,
+                    stateProvider = { driveUi.value },
+                    onFrame = { timestamp, data -> offerVideoFrame(timestamp, data) },
+                    onCodecConfig = { config -> sendVideoCodecConfig(config) },
+                    onError = { message ->
+                        Log.e(TAG, "Video pipeline failed: $message")
+                        driveUi.update { it.copy(videoError = message) }
+                        appendLog(
+                            CarLogLine(
+                                System.currentTimeMillis(),
+                                CarLogLevel.Error,
+                                "Video pipeline: $message",
+                            ),
+                        )
+                    },
+                )
+                pipeline.start()
+                try {
+                    awaitCancellation()
+                } finally {
+                    withContext(NonCancellable + Dispatchers.Default) {
+                        pipeline.stop()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun stopVideoPipeline() {
+        val old = synchronized(lock) {
+            val current = videoJob
+            videoJob = null
+            current
+        }
+        old?.cancel()
     }
 
     /**
@@ -210,9 +312,12 @@ object CarSessionController {
                     connection = terminal.headline(),
                     detail = terminal.detailText(),
                     mediaPlaying = false,
+                    videoError = "",
                 )
             }
         }
+        stopVideoPipeline()
+        runCatching { LightCallAudio.stop() }
         oldJobs.forEach { it.cancel() }
         cleanupProjectedApps(snapshot)
         runCatching { onProjectionEnded?.invoke() }
@@ -223,8 +328,12 @@ object CarSessionController {
      * cannot leave map streams running or music suddenly playing on the phone.
      */
     private fun cleanupProjectedApps(state: DriveUiState) {
-        state.openedApp?.takeIf { it.kind == ProjectedAppKind.NAVIGATION }?.let {
-            CarAppRegistry.command(it.packageName, LightCarProtocol.CMD_PROJECT_STOP)
+        val projected = projectedMapPackage
+        projectedMapPackage = null
+        val openedNav = state.openedApp?.takeIf { it.kind == ProjectedAppKind.NAVIGATION }
+        val navToStop = projected ?: openedNav?.packageName
+        if (navToStop != null) {
+            CarAppRegistry.command(navToStop, LightCarProtocol.CMD_PROJECT_STOP)
         }
         val openedMedia = state.openedApp?.takeIf { it.kind == ProjectedAppKind.MEDIA }
         val handled = mutableSetOf<String>()
@@ -262,14 +371,23 @@ object CarSessionController {
                         connection = stopped.headline(),
                         detail = stopped.detailText(),
                         mediaPlaying = false,
+                        videoError = "",
                     )
                 }
             } else if (oldSession != null) {
                 driveUi.update {
-                    it.copy(selectedApp = null, showLibrary = false, navPage = NavPage.Map, navQuery = "")
+                    it.copy(
+                        selectedApp = null,
+                        showLibrary = false,
+                        navPage = NavPage.Map,
+                        navQuery = "",
+                        videoError = "",
+                    )
                 }
             }
         }
+        stopVideoPipeline()
+        runCatching { LightCallAudio.stop() }
         oldJobs.forEach { it.cancel() }
         if (!quiet || oldSession != null) cleanupProjectedApps(snapshot)
         if (oldSession != null) {
@@ -324,18 +442,6 @@ object CarSessionController {
         return config.width to config.height
     }
 
-    fun select(app: DriveApp) {
-        driveUi.update { it.copy(app = app) }
-    }
-
-    fun updateLocation(location: String, heading: String = "") {
-        driveUi.update { it.copy(location = location, heading = heading) }
-    }
-
-    fun updateMedia(title: String, playing: Boolean) {
-        driveUi.update { it.copy(media = title, mediaPlaying = playing) }
-    }
-
     /** Replaces the discovered app list, keeping the open app if it still exists. */
     fun updateApps(apps: List<ProjectedApp>) {
         driveUi.update { state ->
@@ -345,6 +451,19 @@ object CarSessionController {
             } else {
                 state.copy(apps = apps)
             }
+        }
+        // Apps appear/become ready after the car page opened. Retry the map
+        // handshake then so a late bind never leaves a blank projected map.
+        val state = driveUi.value
+        val opened = state.openedApp
+        if (opened?.kind == ProjectedAppKind.NAVIGATION) {
+            if (!opened.ready) {
+                stopMapProjection(opened.packageName)
+            } else if (state.navPage == NavPage.Map) {
+                ensureMapProjection(opened.packageName)
+            }
+        } else {
+            stopMapProjection()
         }
     }
 
@@ -361,7 +480,10 @@ object CarSessionController {
         if (previousApp != null && previousApp.packageName != packageName &&
             previousApp.kind == ProjectedAppKind.NAVIGATION
         ) {
-            CarAppRegistry.command(previousApp.packageName, LightCarProtocol.CMD_PROJECT_STOP)
+            stopMapProjection(previousApp.packageName)
+        }
+        if (nextApp?.kind != ProjectedAppKind.NAVIGATION) {
+            stopMapProjection()
         }
         driveUi.update {
             it.copy(
@@ -373,9 +495,37 @@ object CarSessionController {
         }
         mapGesture.reset()
         if (nextApp != null && nextApp.kind == ProjectedAppKind.NAVIGATION) {
-            CarAppRegistry.command(nextApp.packageName, LightCarProtocol.CMD_PROJECT_START)
-            sendMapViewport(nextApp.packageName)
+            // project_start is retried by updateApps if the app was still
+            // binding when the row was tapped.
+            ensureMapProjection(nextApp.packageName, alwaysViewport = true)
         }
+    }
+
+    /**
+     * Starts the map frame stream once for the open navigation app's map page
+     * and sends the visible viewport when starting or after a layout change.
+     * Safe to call repeatedly; normal state updates do not resend the viewport.
+     */
+    private fun ensureMapProjection(packageName: String, alwaysViewport: Boolean = false) {
+        val state = driveUi.value
+        val opened = state.openedApp ?: return
+        if (opened.packageName != packageName || opened.kind != ProjectedAppKind.NAVIGATION) return
+        if (state.navPage != NavPage.Map || !opened.ready) return
+        val alreadyStarted = projectedMapPackage == packageName
+        if (!alreadyStarted) {
+            val started = CarAppRegistry.command(packageName, LightCarProtocol.CMD_PROJECT_START)
+            if (!started) return
+            projectedMapPackage = packageName
+        }
+        if (!alreadyStarted || alwaysViewport) sendMapViewport(packageName)
+    }
+
+    /** Stops the map frame stream for [packageName], or for whichever app owns it. */
+    private fun stopMapProjection(packageName: String? = null) {
+        val target = projectedMapPackage ?: return
+        if (packageName != null && target != packageName) return
+        projectedMapPackage = null
+        CarAppRegistry.command(target, LightCarProtocol.CMD_PROJECT_STOP)
     }
 
     /** Sends the visible map area for the current projection layout to the map app. */
@@ -407,6 +557,7 @@ object CarSessionController {
         val packageName = state.selectedApp ?: return
         when (action) {
             CarUiAction.NavOpenSearch -> {
+                stopMapProjection(packageName)
                 mapGesture.reset()
                 driveUi.update { it.copy(navPage = NavPage.Search) }
             }
@@ -417,7 +568,7 @@ object CarSessionController {
             CarUiAction.NavSearchCancel -> {
                 mapGesture.reset()
                 driveUi.update { it.copy(navPage = NavPage.Map) }
-                driveUi.value.selectedApp?.let(::sendMapViewport)
+                ensureMapProjection(packageName, alwaysViewport = true)
             }
             CarUiAction.NavSubmitSearch -> {
                 val query = state.navQuery.trim()
@@ -434,7 +585,7 @@ object CarSessionController {
                 appCommand(LightCarProtocol.CMD_SELECT_RESULT, action.index)
                 mapGesture.reset()
                 driveUi.update { it.copy(navPage = NavPage.Map, navQuery = "") }
-                sendMapViewport(packageName)
+                ensureMapProjection(packageName, alwaysViewport = true)
             }
             else -> Unit
         }
@@ -528,6 +679,7 @@ object CarSessionController {
             val opened = state.openedApp
             if (opened?.kind == ProjectedAppKind.NAVIGATION && state.navPage == NavPage.Search) {
                 driveUi.update { it.copy(navPage = NavPage.Map) }
+                ensureMapProjection(opened.packageName, alwaysViewport = true)
             } else if (opened?.kind == ProjectedAppKind.NAVIGATION && state.navPage == NavPage.Results) {
                 driveUi.update { it.copy(navPage = NavPage.Search) }
             } else {
@@ -573,19 +725,6 @@ object CarSessionController {
                 }
             }
         }
-
-        DriveInput.appForButton(event.buttonScanCode, event.buttonPressed, driveUi.value.app)
-            ?.let(::select)
-
-        if (event.buttonPressed && event.buttonScanCode in setOf(0x55, 0x7E, 0x7F)) {
-            toggleMedia()
-        }
-    }
-
-    private fun toggleMedia() {
-        val playing = !driveUi.value.mediaPlaying
-        driveUi.update { it.copy(mediaPlaying = playing) }
-        if (playing) playChime()
     }
 
     private fun handleCarAudio(pcm: ByteArray) {

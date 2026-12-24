@@ -1,10 +1,12 @@
 # Documentation
 
-Start with the [project README](../README.md) for what Light Car is and how to
-use it.
+New here? Start with the [easy user guide](USER_GUIDE.md) for what Light Car is
+and how to install, connect and use it. The [project README](../README.md) has
+the short overview and build instructions.
 
 ## Light Car
 
+- [Easy user guide](USER_GUIDE.md) — plain-language setup and everyday use
 - [Installing Light Car](INSTALLING.md) — adb, the LightOS Tool Manager and the
   Gradle upload task
 - [Architecture](ARCHITECTURE.md) — how the tool, protocol core and SDK changes

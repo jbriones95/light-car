@@ -163,7 +163,8 @@ class ProjectedMapGesture {
     }
 
     private fun inMapArea(x: Float, y: Float, m: ProjectedMetrics): Boolean =
-        x >= m.left && x <= m.right && y >= m.contentTop && y <= m.tabTop
+        x >= m.contentLeft && x <= m.contentLeft + m.contentWidth &&
+            y >= m.contentTop && y <= m.tabTop
 
     private fun normalizeX(x: Float, m: ProjectedMetrics): Float =
         ((x - m.left) / m.usableWidth.coerceAtLeast(1f)).coerceIn(0f, 1f)

@@ -14,6 +14,9 @@
          started after the user grants the screen-capture consent. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <!-- Lets LightCallAudio keep an active phone call on the loudspeaker
+         while projecting when no Bluetooth/headset is connected. -->
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <application>
         <service
             android:name="com.thelightphone.sdk.LightProjectionAudioService"

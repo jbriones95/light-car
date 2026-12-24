@@ -4,9 +4,9 @@ import dev.jbrio.lightcar.car.ProjectionLayout
 import com.thelightphone.sdk.car.LightCarProtocol
 
 /**
- * The built-in surfaces of the phone-side Drive screen. The projected screen
- * now lists installed Light Car protocol apps instead; these remain for the
- * phone UI fallback and hardware-key helpers.
+ * Built-in app surfaces for the phone-side Drive screen and hardware-key
+ * helpers. The projected launcher lists installed Light Car protocol apps as
+ * [ProjectedApp] entries instead.
  */
 enum class DriveApp(val title: String, val shortTitle: String) {
     Home("HOME", "HOME"),
@@ -64,19 +64,21 @@ data class ProjectedApp(
     val speedMps: Float = 0f,
     val speedLimitMps: Float = -1f,
 ) {
-    val displayTitle: String get() = title.ifBlank { label.uppercase() }
+    val displayTitle: String get() = title.ifBlank { label }
 
-    val detailLine: String
+    /** Secondary facts drawn as separate lines under the title, without joined separators. */
+    val metaLines: List<String>
         get() = listOf(subtitle, album)
-            .filter { it.isNotBlank() }
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
             .distinct()
-            .joinToString(" — ")
 
     val statusLine: String
         get() = when {
             error.isNotBlank() -> error
-            buffering -> "Buffering…"
+            buffering -> "Buffering..."
             status.isNotBlank() -> status
+            !ready -> "Starting..."
             playing -> "Playing"
             title.isNotBlank() -> "Paused"
             else -> "Nothing playing"
@@ -86,12 +88,11 @@ data class ProjectedApp(
     val launcherDetail: String
         get() = when (kind) {
             ProjectedAppKind.MEDIA -> when {
-                !ready -> statusLine.ifBlank { "Starting…" }
-                title.isNotBlank() -> buildString {
-                    append(statusLine)
-                    append(" · ")
-                    append(title)
-                    if (subtitle.isNotBlank()) append(" — ").append(subtitle)
+                !ready -> statusLine.ifBlank { "Starting..." }
+                title.isNotBlank() -> when {
+                    statusLine.equals("Playing", ignoreCase = true) -> "Playing $title"
+                    statusLine.equals("Paused", ignoreCase = true) -> "Paused on $title"
+                    else -> "$statusLine: $title"
                 }
                 else -> statusLine
             }
@@ -100,7 +101,7 @@ data class ProjectedApp(
                 when {
                     !ready -> summary
                     title.isNotBlank() && !title.equals(label, ignoreCase = true) &&
-                        !title.equals(label.uppercase(), ignoreCase = true) -> "$summary · $title"
+                        !title.equals(label.uppercase(), ignoreCase = true) -> "$summary: $title"
                     else -> summary
                 }
             }
@@ -131,6 +132,7 @@ data class DriveUiState(
     val call: String = "No call",
     val carAudioBytes: Long = 0,
     val logLine: String = "",
+    val videoError: String = "",
     val apps: List<ProjectedApp> = emptyList(),
     /** Package name of the app open on the projected screen, or null for the app launcher. */
     val selectedApp: String? = null,
@@ -210,10 +212,10 @@ fun projectionMetrics(layout: ProjectionLayout): ProjectedMetrics {
         right = right,
         top = top,
         bottom = bottom,
-        launcherTop = contentTop + contentHeight * 0.36f,
-        launcherRowHeight = unit * 0.16f,
-        libraryTop = contentTop + contentHeight * 0.34f,
-        libraryRowHeight = unit * 0.10f,
+        launcherTop = contentTop + contentHeight * 0.30f,
+        launcherRowHeight = unit * 0.155f,
+        libraryTop = contentTop + contentHeight * 0.30f,
+        libraryRowHeight = unit * 0.100f,
         tabTop = bottom - tabHeight,
         tabBottom = bottom,
         tabWidth = ((right - left).coerceAtLeast(1f)) / 5f,
@@ -240,34 +242,64 @@ sealed interface CarUiAction {
  * Shared geometry for a projected navigation app's address keyboard and result
  * list, used by both the canvas renderer and touch hit-testing.
  */
+sealed interface NavKey {
+    data class Glyph(val char: Char) : NavKey
+    data object Delete : NavKey
+}
+
+/** One keycap positioned in key-width columns (0..[NavLayout.KEY_COLUMNS]) on the keyboard. */
+data class NavKeyCell(
+    val key: NavKey,
+    val start: Float,
+    val width: Float = 1f,
+)
+
 object NavLayout {
+    /**
+     * Projected QWERTY keyboard rows. The number row sits above the letters so
+     * house numbers and postcodes need no mode switch; the home row is centred
+     * half a key in and the bottom letter row is flanked by a hyphen and delete,
+     * giving every row a full-width rhythm.
+     */
     val KEY_ROWS: List<String> = listOf(
         "1234567890",
-        "ABCDEFGHI",
-        "JKLMNOPQR",
-        "STUVWXYZ",
+        "QWERTYUIOP",
+        "ASDFGHJKL",
+        "ZXCVBNM",
     )
     const val KEY_COLUMNS = 10
     const val MAX_QUERY_LENGTH = 48
 
+    val ROWS: List<List<NavKeyCell>> = listOf(
+        KEY_ROWS[0].mapIndexed { index, char -> NavKeyCell(NavKey.Glyph(char), index.toFloat()) },
+        KEY_ROWS[1].mapIndexed { index, char -> NavKeyCell(NavKey.Glyph(char), index.toFloat()) },
+        KEY_ROWS[2].mapIndexed { index, char -> NavKeyCell(NavKey.Glyph(char), 0.5f + index) },
+        buildList {
+            add(NavKeyCell(NavKey.Glyph('-'), 0f, 1.5f))
+            KEY_ROWS[3].forEachIndexed { index, char ->
+                add(NavKeyCell(NavKey.Glyph(char), 1.5f + index))
+            }
+            add(NavKeyCell(NavKey.Delete, 8.5f, 1.5f))
+        },
+    )
+
     fun keyboardTop(m: ProjectedMetrics): Float = m.contentTop + m.contentHeight * 0.36f
     fun keyboardBottom(m: ProjectedMetrics): Float = m.tabTop - m.unit * 0.035f
     fun keyRowHeight(m: ProjectedMetrics): Float =
-        ((keyboardBottom(m) - keyboardTop(m)) / KEY_ROWS.size).coerceAtLeast(1f)
+        ((keyboardBottom(m) - keyboardTop(m)) / ROWS.size).coerceAtLeast(1f)
     fun keyWidth(m: ProjectedMetrics): Float = m.usableWidth / KEY_COLUMNS
-    fun rowLeft(m: ProjectedMetrics, row: Int): Float =
-        m.left + (KEY_COLUMNS - KEY_ROWS[row].length) * keyWidth(m) / 2f
+    fun cellLeft(m: ProjectedMetrics, cell: NavKeyCell): Float = m.left + cell.start * keyWidth(m)
+    fun cellWidth(m: ProjectedMetrics, cell: NavKeyCell): Float = cell.width * keyWidth(m)
 
-    fun keyAt(x: Float, y: Float, m: ProjectedMetrics): Char? {
-        if (y < keyboardTop(m) || y > keyboardBottom(m)) return null
-        val row = ((y - keyboardTop(m)) / keyRowHeight(m)).toInt()
-        if (row !in KEY_ROWS.indices) return null
-        val keys = KEY_ROWS[row]
-        val keyW = keyWidth(m)
-        val local = x - rowLeft(m, row)
-        if (local < 0f) return null
-        val col = (local / keyW).toInt()
-        return if (col in keys.indices) keys[col] else null
+    /** Hit-tests the full key cell (the drawn keycap is inset inside it, so taps are forgiving). */
+    fun keyAt(x: Float, y: Float, m: ProjectedMetrics): NavKey? {
+        val top = keyboardTop(m)
+        val bottom = keyboardBottom(m)
+        if (y < top || y >= bottom) return null
+        val row = ((y - top) / keyRowHeight(m)).toInt()
+        val cells = ROWS.getOrNull(row) ?: return null
+        val column = (x - m.left) / keyWidth(m)
+        return cells.firstOrNull { column >= it.start && column < it.start + it.width }?.key
     }
 
     fun resultsTop(m: ProjectedMetrics): Float = m.contentTop + m.contentHeight * 0.36f
@@ -336,7 +368,7 @@ object DriveInput {
     /**
      * Navigation app pages share the bottom bar:
      * - Map: BACK, SEARCH, START/STOP (toggle), NEXT
-     * - Search: CANCEL, SPACE, DEL, SEARCH; letters/numbers on the key grid
+     * - Search: CANCEL, SPACE, SEARCH; letters, numbers, hyphen and delete on the key grid
      * - Results: any bottom tap returns to the keyboard; tapping a row selects it
      */
     private fun navActionForTouch(
@@ -362,14 +394,18 @@ object DriveInput {
 
             NavPage.Search -> {
                 if (inBar) {
-                    when (zone4()) {
+                    val zoneWidth3 = m.usableWidth / 3f
+                    when (((xf - m.left) / zoneWidth3).toInt().coerceIn(0, 2)) {
                         0 -> CarUiAction.NavSearchCancel
                         1 -> CarUiAction.NavTypeKey(' ')
-                        2 -> CarUiAction.NavBackspace
                         else -> CarUiAction.NavSubmitSearch
                     }
                 } else {
-                    NavLayout.keyAt(xf, yf, m)?.let { CarUiAction.NavTypeKey(it) }
+                    when (val key = NavLayout.keyAt(xf, yf, m)) {
+                        is NavKey.Glyph -> CarUiAction.NavTypeKey(key.char)
+                        NavKey.Delete -> CarUiAction.NavBackspace
+                        null -> null
+                    }
                 }
             }
 

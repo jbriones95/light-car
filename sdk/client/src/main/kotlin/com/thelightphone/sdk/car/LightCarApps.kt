@@ -91,7 +91,7 @@ class LightCarAppClient internal constructor(
     private var generation = 0L
     private var bound = false
     @Volatile private var remote: Messenger? = null
-    private val _state = MutableStateFlow(LightCarAppState(status = "Starting…"))
+    private val _state = MutableStateFlow(LightCarAppState(status = "Starting..."))
     val state: StateFlow<LightCarAppState> = _state.asStateFlow()
 
     private val replyMessenger = Messenger(Handler(Looper.getMainLooper()) { message ->
@@ -205,7 +205,7 @@ class LightCarAppClient internal constructor(
     /** The bound service process died; unbind and retry while Light Car still wants it. */
     private fun connectionLost() {
         remote = null
-        _state.value = _state.value.copy(ready = false, status = "Reconnecting…")
+        _state.value = _state.value.copy(ready = false, status = "Reconnecting...")
         runOnMain {
             val shouldReconnect = synchronized(lifecycleLock) {
                 val wasBound = bound

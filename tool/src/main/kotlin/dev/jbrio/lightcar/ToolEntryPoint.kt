@@ -29,6 +29,9 @@ object ToolEntryPoint : LightEntryPoint {
         CarSessionController.onProjectionEnded = {
             stopProjectionAudioCapture(LightSdkApplication.appContext)
         }
+        CarSessionController.setLogFile(
+            java.io.File(LightSdkApplication.appContext.filesDir, "connection.log"),
+        )
     }
 
     override suspend fun onToolCreate(serverData: StateFlow<LightServerData?>) {

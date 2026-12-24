@@ -55,6 +55,8 @@ class CertificateScreen(sealedActivity: SealedLightActivity) :
         }
         val info = remember(refresh) { PhoneCertificate.describe(pkcs12, password) }
 
+        AutoConnectOnUsbAttachEffect(lightContext) { navigateTo(::DriveScreen) }
+
         LightTheme(colors = themeColors) {
             LightScreenScaffold("CERTIFICATE", onBack = { goBack() }) {
                 Row(
@@ -64,11 +66,11 @@ class CertificateScreen(sealedActivity: SealedLightActivity) :
                     LightIcon(icon = LightIcons.SETTINGS, size = 3f, contentDescription = null)
                     Column(modifier = Modifier.padding(start = 1f.gridUnitsAsDp())) {
                         LightText(
-                            text = if (imported) "Imported" else "Built-in",
+                            text = if (imported) "Imported certificate" else "Built-in certificate",
                             variant = LightTextVariant.Heading,
                         )
                         LightText(
-                            text = "Presented to the head unit",
+                            text = if (imported) "Used for connecting" else "Used if your car accepts it",
                             variant = LightTextVariant.Detail,
                             lighten = true,
                         )
@@ -88,19 +90,18 @@ class CertificateScreen(sealedActivity: SealedLightActivity) :
                     )
                 }
 
-                LightRule(modifier = Modifier.padding(vertical = 2f.verticalGridUnitsAsDp()))
+                LightRule(modifier = Modifier.padding(vertical = 1.5f.verticalGridUnitsAsDp()))
 
-                LightText(
-                    text = "Most factory head units only accept a certificate issued by Google. " +
-                        "Place a PKCS#12 at files/phone-cert.p12 (and its password in " +
-                        "files/phone-cert.password) to import one.",
-                    variant = LightTextVariant.Detail,
-                    lighten = true,
-                )
-
+                if (!imported) {
+                    LightText(
+                        text = "If your car refuses the connection, it may require a certificate issued by Google.",
+                        variant = LightTextVariant.Detail,
+                        lighten = true,
+                    )
+                }
                 LightMenuRow(
                     title = if (downloading) "Downloading..." else "Download certificate",
-                    icon = LightIcons.ARROW_DOWN,
+                    icon = LightIcons.DOWNLOAD_ARROW,
                     showArrow = false,
                     onClick = {
                         if (downloading) return@LightMenuRow
@@ -128,10 +129,11 @@ class CertificateScreen(sealedActivity: SealedLightActivity) :
                     LightText(text = it, variant = LightTextVariant.Detail, lighten = true)
                 }
                 LightText(
-                    text = "Fetched from github.com/iscle/android-auto-certificates after checking " +
-                        "Google's CA. Using Google's certificate may violate its terms; use it only with your own car.",
+                    text = "Fetched from github.com/iscle/android-auto-certificates after checking Google's CA. " +
+                        "Using Google's certificate may violate its terms; use it only with your own car.",
                     variant = LightTextVariant.Detail,
                     lighten = true,
+                    modifier = Modifier.padding(top = 0.5f.verticalGridUnitsAsDp()),
                 )
 
                 if (imported) {
@@ -142,6 +144,7 @@ class CertificateScreen(sealedActivity: SealedLightActivity) :
                         onClick = {
                             File(filesDir, PhoneCertificate.FILE_NAME).delete()
                             File(filesDir, PhoneCertificate.PASSWORD_FILE).delete()
+                            downloadStatus = null
                             refresh++
                         },
                     )

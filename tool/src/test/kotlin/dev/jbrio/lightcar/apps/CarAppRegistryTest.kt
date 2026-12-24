@@ -87,8 +87,8 @@ class CarAppRegistryTest {
             assertEquals("Turn right onto Market St", active.title)
             assertEquals("STOP", active.navigationActionLabel)
             assertTrue(active.playing)
-            assertTrue(active.detailLine.contains("in 200 m"))
-            assertTrue(active.detailLine.contains("12 min"))
+            assertTrue(active.metaLines.contains("in 200 m to Ferry Building"))
+            assertTrue(active.metaLines.contains("12 min - 3.5 km"))
             assertTrue(active.launcherDetail.startsWith("Navigating"))
             assertTrue(active.launcherDetail.endsWith("Turn right onto Market St"))
             assertTrue(connection.stateRequests >= 2)
@@ -225,12 +225,127 @@ class CarAppRegistryTest {
         }
     }
 
+    @Test
+    fun `transient discovery and poll failures keep existing apps bound`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val connection = FakeConnection(
+            mapsInfo,
+            LightCarAppState(ready = true, status = "Ready offline", title = "MAPS"),
+        )
+        val host = FakeHost(connection)
+        try {
+            CarAppRegistry.start(host, Dispatchers.Main)
+            runCurrent()
+            assertEquals(1, CarSessionController.driveUi.value.apps.size)
+
+            host.failDiscover = true
+            connection.failRequestState = true
+            advanceTimeBy(5_200)
+            runCurrent()
+
+            // A bad package-manager query or busy binder does not disconnect
+            // the working app or kill the polling coroutine.
+            assertEquals(1, CarSessionController.driveUi.value.apps.size)
+            assertEquals(0, connection.disconnects)
+            val requestsDuringFailure = connection.stateRequests
+
+            host.failDiscover = false
+            connection.failRequestState = false
+            connection.nextState = LightCarAppState(ready = true, status = "Navigating", title = "Turn left", playing = true)
+            advanceTimeBy(700)
+            runCurrent()
+            assertTrue(connection.stateRequests > requestsDuringFailure)
+            assertEquals("Navigating", CarSessionController.driveUi.value.apps.single().statusLine)
+        } finally {
+            CarAppRegistry.stop()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun `navigation projection starts once the app is ready and stops when leaving`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val connection = FakeConnection(
+            mapsInfo,
+            LightCarAppState(ready = false, status = "Starting maps"),
+        )
+        val host = FakeHost(connection)
+        try {
+            CarAppRegistry.start(host, Dispatchers.Main)
+            runCurrent()
+
+            // Open while the service is still booting: no command is lost.
+            CarSessionController.openApp(mapsInfo.packageName)
+            runCurrent()
+            assertFalse(connection.commands.any { it.first == LightCarProtocol.CMD_PROJECT_START })
+
+            connection.nextState = LightCarAppState(ready = true, status = "Ready offline", title = "MAPS")
+            advanceTimeBy(600)
+            runCurrent()
+            assertTrue(connection.commands.any { it.first == LightCarProtocol.CMD_PROJECT_START })
+            assertTrue(connection.mapViewports.isNotEmpty())
+
+            connection.commands.clear()
+            CarSessionController.openApp(null)
+            assertTrue(connection.commands.any { it.first == LightCarProtocol.CMD_PROJECT_STOP })
+        } finally {
+            CarAppRegistry.stop()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun `map frame is cleared when the app stops sending and reloads on a new revision`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val connection = FakeConnection(
+            mapsInfo,
+            LightCarAppState(
+                ready = true,
+                status = "Navigating",
+                title = "Turn left",
+                mapImage = byteArrayOf(1, 2, 3),
+                mapRevision = 1,
+                mapMime = "image/jpeg",
+            ),
+        )
+        val host = FakeHost(connection)
+        try {
+            CarAppRegistry.start(host, Dispatchers.Main)
+            runCurrent()
+            assertTrue(CarSessionController.driveUi.value.apps.single().mapImage!!.contentEquals(byteArrayOf(1, 2, 3)))
+
+            connection.nextState = LightCarAppState(ready = true, status = "Navigating", title = "Turn left", mapRevision = 0)
+            advanceTimeBy(600)
+            runCurrent()
+            assertNull(CarSessionController.driveUi.value.apps.single().mapImage)
+
+            // A reused revision number must not serve the old frame from cache.
+            connection.nextState = LightCarAppState(
+                ready = true,
+                status = "Navigating",
+                title = "Turn right",
+                mapImage = byteArrayOf(7, 8, 9),
+                mapRevision = 1,
+                mapMime = "image/jpeg",
+            )
+            advanceTimeBy(600)
+            runCurrent()
+            val frame = CarSessionController.driveUi.value.apps.single().mapImage
+            assertTrue(frame != null && frame.contentEquals(byteArrayOf(7, 8, 9)))
+        } finally {
+            CarAppRegistry.stop()
+            Dispatchers.resetMain()
+        }
+    }
+
     private class FakeHost(private val connection: FakeConnection) : CarAppHost {
         val installed = mutableListOf(connection.info)
         var discoveries = 0
+        var failDiscover = false
 
         override fun discover(): List<LightCarAppInfo> {
             discoveries++
+            if (failDiscover) throw IllegalStateException("package manager unavailable")
             return installed.toList()
         }
 
@@ -245,6 +360,7 @@ class CarAppRegistryTest {
         initial: LightCarAppState,
     ) : CarAppConnection {
         var nextState: LightCarAppState = initial
+        var failRequestState = false
         var connects = 0
         var disconnects = 0
         var stateRequests = 0
@@ -267,6 +383,7 @@ class CarAppRegistryTest {
 
         override fun requestState() {
             stateRequests++
+            if (failRequestState) throw IllegalStateException("service busy")
             flow.value = nextState
         }
 

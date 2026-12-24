@@ -1,9 +1,9 @@
 # Android Auto on the Light Phone: research notes
 
-These notes record what the FOSS Android Auto ecosystem provides, how the
-protocol fits together, and why Light Car is shaped the way it is. We wrote
-them while studying the reference projects listed below (none of that source
-ships with the tool).
+These notes summarize what the FOSS Android Auto ecosystem provides, how the
+protocol fits together, and the constraints that shaped Light Car. They were
+written while studying the reference projects listed below; none of their
+source ships with the tool.
 
 ## 1. The two sides of Android Auto
 
@@ -39,8 +39,7 @@ side can be talked to over plain TCP, which is what the Light SDK permits.
 
 ### AARE: the phone-side reference
 
-AARE is the closest open implementation of our role and is worth reading
-before touching the protocol:
+AARE is the closest open implementation of the phone side:
 
 - It targets **mutual TLS**: the phone presents a certificate and the head unit
   may validate it against Google's *Automotive Link* root. Most factory units
@@ -89,11 +88,10 @@ the largest plaintext chunk is 16091 bytes.
 
 ### TLS is inside the AA stream
 
-This surprised us during implementation. AASDK's `Cryptor` calls
-`SSL_set_connect_state()`: the **head unit is the TLS client** and the **phone is
-the TLS server**. Handshake bytes are exchanged as plain `SSL_HANDSHAKE`
-(0x0003) control messages; once the handshake finishes, each frame marked
-"encrypted" carries a TLS application-data record.
+AASDK's `Cryptor` calls `SSL_set_connect_state()`: the **head unit is the TLS
+client** and the **phone is the TLS server**. Handshake bytes are exchanged as
+plain `SSL_HANDSHAKE` (0x0003) control messages; once the handshake finishes,
+each frame marked "encrypted" carries a TLS application-data record.
 
 OpenAuto ships a fixed certificate/private key for the head unit, and verifies
 nothing (`SSL_VERIFY_NONE`). Real head units are less forgiving, and the traffic
@@ -163,7 +161,7 @@ Consequences:
 | USB AOAP to a wired car | Stock SDK: no. This fork: yes via `LightUsb` | Wired projection through the same session |
 | Bluetooth discovery/pairing | No (only "open Bluetooth settings") | User enters or scans for the head unit address |
 | Capture the LightOS screen | No (no view hierarchy / MediaProjection UI use) | Draws its own car UI with Canvas and encodes it in-app |
-| Location for navigation | Yes (Light location service) | Passed to navigation apps through the app protocol |
+| Location for navigation | Yes (Light location service to each tool) | Navigation apps handle their own location; Light Car needs no location permission |
 | Media audio for the car | Yes, via Android playback capture | `LightProjectionAudioService` captures 48 kHz stereo PCM for the AA media channel |
 | App content on the car screen | Yes, via the Light Car app protocol | Installed apps expose state and commands over a bound service |
 

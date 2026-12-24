@@ -16,3 +16,7 @@ out/
 .kotlin/
 .DS_Store
 .vscode/
+
+*.apk
+*.aab
+*.hprof

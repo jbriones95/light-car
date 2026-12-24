@@ -326,6 +326,10 @@ object LightIcons {
         name = "tethering enabled",
         drawableResource = R.drawable.ic_tethering_white,
     )
+    object USB : LightIconConfiguration(
+        name = "USB",
+        drawableResource = R.drawable.ic_usb_white,
+    )
     object TOGGLE_STATE_OFF : LightIconConfiguration(
         name = "toggle state off",
         drawableResource = R.drawable.ic_toggle_state_off_white,
