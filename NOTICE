@@ -1,0 +1,26 @@
+# NOTICE
+
+Light Car is built on the Light SDK.
+
+## Light SDK
+
+Copyright Light Phone Inc. and contributors.
+Licensed under the MIT License (see `LICENSE`).
+Source: https://github.com/lightphone/light-sdk
+
+## Android Auto protocol references
+
+Light Car's protocol implementation was written from the publicly available
+message schemas and source of these projects. No source code from them is
+included in the Light Car tool.
+
+- AASDK - https://github.com/f1xpl/aasdk - GNU GPL v3
+- OpenAuto - https://github.com/f1xpl/openauto - GNU GPL v3
+- AARE - https://github.com/prototux/AARE - GNU GPL v3
+- WirelessAndroidAutoDongle - https://github.com/nisargjhaveri/WirelessAndroidAutoDongle - MIT
+
+## Trademarks
+
+Android Auto is a trademark of Google LLC. Light Phone and LightOS are
+trademarks of Light Phone Inc. Light Car is an independent project and is not
+affiliated with or endorsed by Google or Light Phone Inc.

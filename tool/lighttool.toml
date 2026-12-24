@@ -1,0 +1,14 @@
+[tool]
+id = "dev.jbrio.lightcar"
+label = "Light Car"
+versionCode = 1
+versionName = "0.1.0"
+permissions = [
+    "android.permission.INTERNET",
+    "android.permission.ACCESS_NETWORK_STATE",
+    "android.permission.ACCESS_FINE_LOCATION",
+    "android.permission.RECORD_AUDIO",
+]
+capabilities = []
+serverPackage = "com.lightos"
+orientation = "portrait"
