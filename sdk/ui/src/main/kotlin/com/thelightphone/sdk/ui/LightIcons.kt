@@ -30,6 +30,10 @@ object LightIcons {
         name = "audio message",
         drawableResource = R.drawable.ic_audio_message_white,
     )
+    object AUDIOBOOK : LightIconConfiguration(
+        name = "audiobook",
+        drawableResource = R.drawable.ic_audiobook_white,
+    )
     object BACK : LightIconConfiguration(
         name = "back",
         drawableResource = R.drawable.ic_back_white,
@@ -246,6 +250,10 @@ object LightIcons {
         name = "microphone",
         drawableResource = R.drawable.ic_microphone_white,
     )
+    object MUSIC : LightIconConfiguration(
+        name = "music",
+        drawableResource = R.drawable.ic_music_white,
+    )
     object MUTE : LightIconConfiguration(
         name = "mute",
         drawableResource = R.drawable.ic_mute_white,
@@ -257,6 +265,10 @@ object LightIcons {
     object PLAY : LightIconConfiguration(
         name = "play",
         drawableResource = R.drawable.ic_play_white,
+    )
+    object PODCASTS : LightIconConfiguration(
+        name = "podcasts",
+        drawableResource = R.drawable.ic_podcast_white,
     )
     object REWIND : LightIconConfiguration(
         name = "rewind",
@@ -389,6 +401,10 @@ object LightIcons {
     object MAP : LightIconConfiguration(
         name = "map",
         drawableResource = R.drawable.ic_map_white,
+    )
+    object MAPS : LightIconConfiguration(
+        name = "maps",
+        drawableResource = R.drawable.ic_maps_white,
     )
     object CROSSHAIR : LightIconConfiguration(
         name = "crosshair",

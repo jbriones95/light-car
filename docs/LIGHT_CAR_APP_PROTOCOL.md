@@ -97,6 +97,7 @@ The binder is a `Messenger`; replies come back through `replyTo`.
 | `item_ids`, `item_titles`, `item_subtitles` | string arrays | Library tracks or navigation search results |
 | `active_item` | int | Index of the current item, or `-1` |
 | `shuffle` | bool | Shuffle enabled |
+| `icon` | string | Optional launcher icon override: `music` (default for media), `podcast` (microphone), `audiobook` (open book), `map` (folded map) or `app`; blank follows the app kind |
 
 Optional navigation fields:
 
@@ -104,7 +105,9 @@ Optional navigation fields:
 |---|---|---|
 | `map_image` | byte array | Latest JPEG frame of the app's map |
 | `map_revision` | int | Increases when the frame changes; Light Car reuses bytes while unchanged |
+| `map_known_revision` | int | Optional request/command field: the revision the client already has; the app omits unchanged `map_image` bytes when it matches |
 | `map_mime` | string | Image MIME type, currently `image/jpeg` |
+| `maneuver` | string | Structured navigation turn: `straight`, `slight_left`, `left`, `sharp_left`, `slight_right`, `right`, `sharp_right`, `uturn_left`, `uturn_right`, `roundabout`, `arrival` or `ferry`; blank falls back to `title` |
 | `speed_mps` | float | Current GPS speed in m/s (`0` when unknown or stopped) |
 | `speed_limit_mps` | float | Road speed limit in m/s (`< 0` when unknown) |
 

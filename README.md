@@ -33,6 +33,8 @@ status. It can be reopened later from **Settings → Setup**.
 New to Light Car? The [easy guide](docs/USER_GUIDE.md) walks through
 installing, connecting and everyday use without the technical details.
 
+Confirmed working cars are listed in [Confirmed cars](docs/COMPATIBILITY.md).
+
 ## Download
 
 The latest APK is attached to the [Releases](https://github.com/jbriones95/light-car/releases/latest)

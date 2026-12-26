@@ -132,6 +132,58 @@ MEDIA_AUDIO=4, SPEECH_AUDIO=5, SYSTEM_AUDIO=6, AV_INPUT=7, BLUETOOTH=8`.
 - Audio: signed 16-bit PCM, per-channel sample rates (typically 48 kHz stereo
   for media, 16 kHz mono for speech).
 
+### Control messages Light Car handles
+
+All IDs below are on `CONTROL` (channel 0). "None" means the message ends the
+exchange or is informational; the phone logs it without replying.
+
+| ID | Message | Phone response |
+| --- | --- | --- |
+| `0x0001` | `VERSION_REQUEST` | `VERSION_RESPONSE` (`0x0002`): 1.7 for head units up to 1.7, else 6.2 |
+| `0x0002` | `VERSION_RESPONSE` | None (the head unit sends this message id) |
+| `0x0003` | `SSL_HANDSHAKE` | `SSL_HANDSHAKE` bytes from the TLS 1.2 server engine |
+| `0x0004` | `AUTH_COMPLETE` | `SERVICE_DISCOVERY_REQUEST` (`0x0005`) on status 0; other statuses end the session |
+| `0x0005` | `SERVICE_DISCOVERY_REQUEST` | None (phone sends this message id) |
+| `0x0006` | `SERVICE_DISCOVERY_RESPONSE` | None on the control channel; opens channels with `CHANNEL_OPEN_REQUEST` (`0x0007`) |
+| `0x0007` | `CHANNEL_OPEN_REQUEST` | None (phone sends this message id) |
+| `0x0008` | `CHANNEL_OPEN_RESPONSE` | On success, media `SETUP` (`0x8000`) on the opened media channel, or key binding on the input channel |
+| `0x000b` | `PING_REQUEST` | `PING_RESPONSE` (`0x000c`), encrypted once TLS is up |
+| `0x000c` | `PING_RESPONSE` | None; clears one in-flight phone ping |
+| `0x000d` | `NAVIGATION_FOCUS_REQUEST` | `NAVIGATION_FOCUS_RESPONSE` (`0x000e`) |
+| `0x000e` | `NAVIGATION_FOCUS_RESPONSE` | None |
+| `0x000f` | `SHUTDOWN_REQUEST` | `SHUTDOWN_RESPONSE` (`0x0010`), then stops the session |
+| `0x0010` | `SHUTDOWN_RESPONSE` | Not sent by the head unit; logged as unhandled |
+| `0x0011` | `VOICE_SESSION_REQUEST` | None; ignored on purpose because Light Car has no voice assistant |
+| `0x0012` | `AUDIO_FOCUS_REQUEST` | `AUDIO_FOCUS_RESPONSE` (`0x0013`) with gain, or loss for a release request |
+| `0x0013` | `AUDIO_FOCUS_RESPONSE` | None; logged |
+| `0x0014` | `SERVICE_DISCOVERY_UPDATE` | None; logged as unhandled |
+| `0x0015` | `CHANNEL_CLOSE_NOTIFICATION` | None; logged as unhandled |
+| `0x0016` | `FRAMING_ERROR` | None; logged as unhandled |
+
+The phone also sends `PING_REQUEST` itself only on Wi-Fi (USB answers the head
+unit's pings instead) and `AUDIO_FOCUS_REQUEST` after starting the video
+stream.
+
+### Connection timeouts
+
+| Constant (`AaTimeouts`) | Value | Applies to |
+| --- | ---: | --- |
+| `PRE_HANDSHAKE_MS` | 8 s | Fresh link until the head unit's `VERSION_REQUEST` (retryable once on USB) |
+| `TLS_HANDSHAKE_MS` | 15 s | `VERSION_REQUEST` until TLS handshake complete |
+| `AUTH_AFTER_TLS_MS` | 10 s | TLS complete until `AUTH_COMPLETE` |
+| `SERVICE_DISCOVERY_MS` | 10 s | Auth until `SERVICE_DISCOVERY_RESPONSE` |
+| `SENSOR_RESPONSE_MS` | 2 s | Each sensor request before trying the next |
+| `MEDIA_START_GRACE_MS` | 2 s | A `CONFIG_WAIT` media config before starting anyway |
+| `WATCHDOG_TICK_MS` | 250 ms | Watchdog poll cadence |
+| `SILENCE_FALLBACK_MS` | 60 s | Silence limit before the head unit shows ping evidence |
+| `PING_INTERVAL_MIN_MS` / `MAX_MS` | 250 ms / 5 s | Negotiated ping interval clamp |
+| `SILENCE_MIN_MS` | 20 s | Floor for the negotiated silence timeout (3 missed pings) |
+
+A failed pre-handshake timeout or stale-encrypted-frame limit is retryable:
+`UsbAutoConnect` closes the accessory, waits 1 s, and reopens it once. The
+controller waits up to 2 s for the previous session's reader to exit before
+opening the next accessory.
+
 ## 3. What the Light SDK permits
 
 The SDK is intentionally restrictive. Relevant facts gathered from the SDK
@@ -194,9 +246,10 @@ Given the constraints, Light Car is a wired and wireless projector:
   unit or adapter.
 - **Navigation protocol:** the map/search/gesture extensions work in v1 but are
   still evolving alongside Light Organic Maps.
-- **Audio:** playback capture only covers apps that allow capture and use a
-  supported usage attribute. Spoken navigation prompts from a separate audio
-  stream are not mixed yet.
+- **Audio:** playback capture only covers apps that allow capture and use
+  `USAGE_MEDIA`, `USAGE_GAME` or `USAGE_UNKNOWN`. Light Organic Maps uses media
+  speech for navigation guidance so prompts mix into the captured car audio;
+  apps that opt out of playback capture stay phone-only.
 
 ## References
 

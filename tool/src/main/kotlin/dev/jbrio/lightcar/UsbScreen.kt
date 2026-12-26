@@ -56,10 +56,12 @@ class UsbScreen(sealedActivity: SealedLightActivity) : SimpleLightScreen<Unit>(s
 
         val active = session.isActive
         val noteText = note
+        val failure = (session as? CarSessionState.Failed)?.reason
         val detail = when {
             busy -> "Opening USB..."
             noteText != null -> noteText
             active -> session.headline()
+            failure != null -> failure
             attached -> label ?: "Accessory attached"
             else -> "Plug into your car's Android Auto port"
         }

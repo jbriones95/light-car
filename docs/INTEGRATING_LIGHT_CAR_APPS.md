@@ -83,6 +83,9 @@ object MyLightCarApp : LightCarAppHandler {
             itemSubtitles = tracks.map { it.artist },
             activeItem = tracks.indexOfFirst { it.id == current?.id },
             shuffle = playback.shuffle,
+            // Optional category icon. Use ICON_PODCAST, ICON_AUDIOBOOK, ICON_MAP or ICON_APP.
+            // Music is the default for media tools.
+            icon = LightCarProtocol.ICON_PODCAST,
         )
     }
 

@@ -1,6 +1,8 @@
 package dev.jbrio.lightcar.video
 
+import android.content.res.Resources
 import dev.jbrio.lightcar.DriveUiState
+import dev.jbrio.lightcar.LightCarThreads
 import dev.jbrio.lightcar.car.ProjectionLayout
 
 /**
@@ -12,9 +14,11 @@ class VideoPipeline(
     private val width: Int,
     private val height: Int,
     private val layout: ProjectionLayout = ProjectionLayout.full(width, height),
+    private val resources: Resources,
     private val stateProvider: () -> DriveUiState,
     private val onFrame: (timestampMicros: Long, h264: ByteArray) -> Unit,
     private val onCodecConfig: (ByteArray) -> Unit = {},
+    private val refreshToken: () -> Long = { 0L },
     private val fps: Int = 10,
     private val onError: (String) -> Unit = {},
 ) {
@@ -26,21 +30,18 @@ class VideoPipeline(
     fun start() {
         if (running) return
         running = true
-        thread = Thread({ loop() }, "lightcar-video").apply { start() }
+        thread = LightCarThreads.thread("lightcar-video") { loop() }.also { it.start() }
     }
 
     fun stop() {
         running = false
         val current = thread
         thread = null
-        current?.interrupt()
-        if (current != null && current !== Thread.currentThread()) {
-            runCatching { current.join(2_000) }
-        }
+        LightCarThreads.stop(current, joinTimeoutMs = 2_000L)
     }
 
     private fun loop() {
-        val renderer = CarCanvasRenderer(layout)
+        val renderer = CarCanvasRenderer(layout, resources)
         var encoder: H264Encoder? = null
         val pixels = IntArray(width * height)
         val sessionStartNanos = System.nanoTime()
@@ -52,6 +53,10 @@ class VideoPipeline(
                 runCatching { onError(message) }
             }
         }
+        var lastState: DriveUiState? = null
+        var lastMinute = Long.MIN_VALUE
+        var lastRefreshToken = Long.MIN_VALUE
+        var firstFrame = true
         try {
             while (running) {
                 try {
@@ -63,13 +68,33 @@ class VideoPipeline(
                     ).also {
                         it.start()
                         encoder = it
+                        firstFrame = true
                     }
-                    val bitmap = renderer.render(stateProvider())
-                    bitmap.getPixels(pixels, 0, width, 0, 0, width, height)
-                    val i420 = YuvConverter.argbToI420(pixels, width, height)
-                    val presentationTimeUs = (System.nanoTime() - sessionStartNanos) / 1_000
-                    current.encode(i420, presentationTimeUs) { timestamp, data ->
-                        if (running) onFrame(timestamp, data)
+                    val state = stateProvider()
+                    val nowNanos = System.nanoTime()
+                    val minute = System.currentTimeMillis() / 60_000L
+                    val refresh = refreshToken()
+                    val changed = firstFrame || state != lastState || minute != lastMinute ||
+                        refresh != lastRefreshToken
+                    if (changed) {
+                        val bitmap = renderer.render(state)
+                        bitmap.getPixels(pixels, 0, width, 0, 0, width, height)
+                        val presentationTimeUs = (nowNanos - sessionStartNanos) / 1_000
+                        val queued = current.encodeArgb(pixels, presentationTimeUs) { timestamp, data ->
+                            if (running) onFrame(timestamp, data)
+                        }
+                        if (queued) {
+                            lastState = state
+                            lastMinute = minute
+                            lastRefreshToken = refresh
+                            firstFrame = false
+                        }
+                    } else {
+                        // Output can lag the input frame; keep draining it even
+                        // when there is no new UI state to render.
+                        current.drainOutput { timestamp, data ->
+                            if (running) onFrame(timestamp, data)
+                        }
                     }
                 } catch (interrupted: InterruptedException) {
                     throw interrupted
@@ -81,6 +106,7 @@ class VideoPipeline(
                     report(error.message ?: error::class.simpleName ?: "Video pipeline failed")
                     runCatching { encoder?.stop() }
                     encoder = null
+                    firstFrame = true
                     try {
                         Thread.sleep(250)
                     } catch (interrupted: InterruptedException) {

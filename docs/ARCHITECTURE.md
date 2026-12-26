@@ -18,19 +18,37 @@ car canvas.
 | --- | --- |
 | `car/AaFrame.kt` | AA frame header/flags, FIRST/MIDDLE/LAST/BULK splitting, stream reader and per-channel reassembly |
 | `car/Proto.kt` | Small hand-written protobuf reader/writer (the SDK dependency allowlist has no protobuf runtime) |
-| `car/AaMessages.kt` | Message ids, enums and codecs for discovery, control, media, input and sensors |
+| `car/AaDefinitions.kt` | Channel ids, control/media/sensor/input ids, enums and discovery/media data models |
+| `car/AaMessages.kt` | Control and per-channel message codecs; input and sensor codecs are delegated to the files below |
+| `car/AaInputMessages.kt` | Input-channel codecs: key binding and touch/key event parsing |
+| `car/AaSensorMessages.kt` | Sensor-channel codecs |
 | `car/AaTls.kt` | TLS 1.2 `SSLEngine` server (phone) and client (tests/head unit), record buffering and PKCS#12 loading |
 | `car/AaTransport.kt` | `AaLink` interface and the TCP link on port `5277` |
 | `car/UsbAaLink.kt` | `AaLink` over an open USB accessory connection |
 | `car/HeadUnitScanner.kt` | Probes the phone's `/24` subnets for a head unit listening on TCP `5277` |
-| `car/AaSession.kt` | Session state machine: version, TLS, auth, discovery, channel setup, media streaming, input, keepalive |
+| `car/AaSession.kt` | Session lifecycle, framing/TLS loop, sends and public API over the collaborators below |
+| `car/CarSessionState.kt` | Session state, log line and video frame models |
+| `car/AaHandshakePolicy.kt` | Pre-TLS stale-frame limit, pre-handshake timeout and retryable failure rules |
+| `car/AaTimeouts.kt` | Named session timeouts shared by session, handler, table and watchdog |
+| `car/AaMessageHandler.kt` | Incoming control, input, sensor and media message decoding/routing |
+| `car/AaChannelTable.kt` | Service-discovery channels, media config/start handshake, channel open responses and sensor requests |
+| `car/AaAudioSender.kt` | Media audio pacing/conversion and timestamped audio DATA sends |
+| `car/AaVideoPump.kt` | Video frame queue, codec config and ACK-paced DATA drain |
+| `car/AaWatchdog.kt` | Ping keepalive and silence watchdog |
 | `car/HeadUnitTouchMapper.kt` | Maps head-unit touch-panel coordinates into the scaled video frame |
 | `car/ProjectionLayout.kt` | Calculates the visible content rectangle from the head unit's video config |
 | `car/PhoneCertificate.kt` | Loads the bundled or imported phone certificate |
-| `CarSessionController.kt` | Process-wide session owner, UI state cleanup, touch/key dispatch and app navigation state |
+| `CarSessionController.kt` | Process-wide session owner, retry hook, UI state cleanup, touch/key dispatch and lifecycle |
+| `CarVideoController.kt` | Projection video pipeline lifecycle and refresh token |
+| `ProjectedAppRouter.kt` | Open app/map state, map stream start/stop, gestures and app commands |
+| `CarLog.kt`, `CarLogRing.kt` | Shared live/persisted connection and diagnostic log |
+| `SessionRetry.kt` | One-shot retry hook for a session that failed before the handshake |
+| `UsbConnector.kt` | Serialized USB open/start/retry flow |
+| `LightCarThreads.kt` | Named daemon thread factory and bounded stop policy |
 | `apps/CarAppRegistry.kt` | Runtime discovery, binding, polling and commands for Light Car protocol apps |
 | `UsbAutoConnect.kt` | Process-wide handler that opens a newly attached USB accessory and starts a session from any screen |
 | `DriveUi.kt` | Shared UI model, projected metrics, hit zones and keyboard geometry |
+| `DriveScreenLogic.kt` | Pure preview page, car-audio row, error and transport-control decisions |
 | `ProjectedMapInput.kt` | Map pan/pinch/double-tap gesture recognition and visible map viewport calculation |
 | `Components.kt` | Shared Light styles: screen scaffold, menu/info rows, primary action row and pager |
 | `HomeScreen.kt` | Centered connection status and bottom bar for Wi-Fi, USB and Settings |
@@ -40,7 +58,11 @@ car canvas.
 | `DriveScreen.kt` | Projected app pages, scrollable session status and actions |
 | `SettingsScreen.kt` | Settings list: Setup, Connection log, Certificate, About |
 | `AboutScreen.kt`, `LogScreen.kt`, `CertificateScreen.kt` | Info, recent connection log and certificate management |
-| `video/CarCanvasRenderer.kt` | Draws the projected launcher, media, library, navigation and other-app pages |
+| `video/CarCanvasRenderer.kt` | Reusable bitmap/canvas/paint and page routing for the projected UI |
+| `video/CarCanvasCache.kt` | Shared map, icon, text wrap/ellipsis, clock and speed caches and scratch buffers |
+| `video/CarCanvasTextLayer.kt` | Header, launcher, app pages, progress and text helpers |
+| `video/CarCanvasControlLayer.kt` | Bottom bars, controls and vector icons |
+| `video/CarCanvasMapLayer.kt` | Navigation map, guidance glyph, speed pill, search keyboard and results |
 | `video/H264Encoder.kt` | MediaCodec H.264 encoder fed with I420 frames |
 | `video/H264AnnexB.kt` | AVCC-to-Annex-B conversion, SPS/PPS handling and IDR detection |
 | `video/YuvConverter.kt` | ARGB to I420 and I420 to NV12/NV21 conversion |
@@ -53,7 +75,9 @@ car canvas.
 | --- | --- |
 | `sdk/client/.../LightUsb.kt` | USB accessory permission and open wrapper available to tools |
 | `sdk/client/.../LightUsbAttachActivity.kt`, `res/xml/accessory_filter.xml` | Receives `USB_ACCESSORY_ATTACHED` and brings the tool forward |
-| `sdk/client/.../LightProjectionAudio.kt` | MediaProjection playback-capture service, foreground notification, phone volume mute/restore |
+| `sdk/client/.../LightProjectionAudio.kt` | MediaProjection playback-capture service, foreground notification, phone volume mute/restore, diagnostics sink |
+| `sdk/client/.../LightCallAudio.kt` | Routes active phone calls to the loudspeaker while projecting, with diagnostics sink |
+| `sdk/client/.../LightPushManager.kt` | Persists UnifiedPush endpoint, registration date and public key set (pubKey/auth) in DataStore |
 | `sdk/client/.../car/LightCarProtocol.kt` | Wire constants and `LightCarAppState` |
 | `sdk/client/.../car/LightCarAppService.kt` | Exported bound service, `LightCarAppHandler` and registry |
 | `sdk/client/.../car/LightCarApps.kt` | Host-side discovery, binding, state polling, commands and rebind handling |
@@ -87,6 +111,45 @@ any state -> Stopped | Failed
   serialized by a send lock. A failed write ends the session instead of leaving
   it stuck until the watchdog fires.
 
+### Pre-TLS links
+
+`AaHandshakePolicy` owns the rules between opening a link and the head unit's
+TLS handshake:
+
+- Encrypted frames can arrive before TLS from an earlier accessory session.
+  They are skipped with one warning up to 16 frames; past that the link is
+  treated as stale.
+- If the head unit does not send its version request within 8 seconds, the
+  link is treated as silent.
+- Both failures are retryable. A TLS error or a disconnected accessory is not.
+
+`UsbAutoConnect` serializes accessory opens with a mutex and waits up to two
+seconds for the previous session's reader to exit before opening the next
+accessory. A retryable failure closes the accessory, waits one second, reopens
+it once, and never arms another retry. `SessionRetry` holds that one-shot hook
+for the current session only, so a stale session cannot fire a newer retry and
+a disconnect clears it.
+
+### Locking and shared state
+
+`AaSession` is driven by the reader loop, the video thread, the audio capture
+thread, the controller, and the ping watchdog. Lock order is:
+
+```
+audioConvertLock -> mediaLock -> sendLock
+```
+
+- `audioConvertLock` (in `AaAudioSender`) guards the media PCM pacer, converter,
+  and converter cache.
+- `mediaLock` (in `AaChannelTable`) guards `mediaChannels`, the video queue and
+  its ACK window, channel config, and `videoChannel`.
+- `sendLock` (in `AaSession`) serializes frame writes and TLS record order.
+- `lifecycleLock` and `resourceLock` are leaf locks: no other lock is taken
+  while either is held.
+- `channels` is a `ConcurrentHashMap`; scalar channel IDs read across threads
+  (`mediaAudioChannelId`, `mediaAudioConfig`, `videoChannel`, `inputChannelId`,
+  `sensorChannelId`) are volatile.
+
 On disconnect — by button, leaving the Drive screen, USB unplug or a dead link
 — the controller:
 
@@ -102,13 +165,33 @@ Sessions that end on their own go through the same cleanup path, so a
 background link loss does not leave capture running or the UI stuck on an old
 page.
 
+### Connection log
+
+`CarLog` owns the shared log. It keeps the latest 200 lines in a fixed-size
+ring for the UI, mirrors them to logcat, and writes them through one
+background thread to `files/connection.log` (capped at 512 KB). Session lines
+and non-session diagnostics (USB open failures, playback capture and phone
+volume restore failures, call-routing failures, failed app or map commands)
+use the same path, so a bug report shows them without a logcat capture.
+
+`files/connection.log` persists session lifecycle, protocol negotiation,
+channel configuration, TLS and certificate details, and errors. Touch
+coordinates, key presses, pings, per-frame acknowledgements and audio chunks
+are not written to it; debug builds log touch actions to logcat from the
+controller instead.
+
 ## Transport and authentication
 
 - **USB:** the phone is an Android Open Accessory; the car is the USB host.
   `LightUsb` requests permission and opens the accessory, then `UsbAaLink`
   exposes it as a stream. `UsbAaLink` buffers reads to at least one bulk
   transfer (64 KB) to avoid losing the tail of USB packets.
-- **Wi-Fi:** TCP to the head unit or wireless adapter on port `5277`.
+- **Wi-Fi:** TCP to the head unit or wireless adapter on port `5277`. The
+  phone side of TLS currently accepts any head unit certificate (matching
+  AASDK), so a Wi-Fi session can be decrypted by any device on the same
+  network that reaches the port. USB relies on the cable as its trust
+  boundary. A stricter Wi-Fi trust model (learned pin or saved host) is
+  pending a product decision.
 - **Certificate:** the bundled certificate is self-signed and works with open
   head units and some cars. Most factory cars validate the phone certificate
   against Google's Automotive Link root, so the tool can import a PKCS#12 file
@@ -147,7 +230,11 @@ touch panel coordinates into video frame coordinates.
 
 `CarSessionController` owns the video pipeline for the duration of a projection
 session, not for the lifetime of a screen, so moving to Setup, Settings or the
-log does not freeze the car display. `project_start` is sent only while the map
+log does not freeze the car display. The pipeline redraws when `DriveUiState`
+or the clock minute changes, or when a video refresh is requested (video
+start, focus regain, encoder restart), so identical frames are not converted
+and encoded every tick. ARGB pixels are converted with integer
+BT.601 math directly into the encoder's layout using one reusable YUV buffer. `project_start` is sent only while the map
 page is visible and retried as the app becomes bound and ready; leaving the map
 page sends `project_stop`. Map-frame decode failures drop the cached frame,
 and renderer or encoder errors fall back to a safe frame and recreate the
@@ -155,13 +242,25 @@ encoder instead of ending projection. Pipeline errors are kept in
 `DriveUiState.videoError` and shown on the Session page. `DriveScreen` mirrors
 the shared UI state and requests car-audio consent when projection starts.
 
+The encoder input path stays on the reusable ARGB→YUV `ByteArray` copied into
+MediaCodec's input `ByteBuffer`. Writing directly into `getInputImage()` planes
+or using an input surface would remove that copy, but it needs plane-layout
+validation across encoders and a VW regression pass, so it is not enabled yet.
+The phone map preview decodes on `Dispatchers.Default` with a long-side cap of
+720 px; `produceState` keyed by revision cancels the previous decode when a new
+frame arrives. Skipping decode while the phone screen is off or the app is
+paused is blocked by the Light SDK (no lifecycle owner/screen-state API).
+
 ## Car audio
 
 `LightProjectionAudioService` captures phone media playback with Android's
 `MediaProjection` playback capture at 48 kHz stereo 16-bit. The captured PCM
 is passed to `AaSession.sendMediaAudioPcm`, which sends timestamped Android Auto
 audio `DATA` frames on the media audio channel, paced by the head unit's ACK
-window.
+window. Navigation guidance uses media speech on the phone side, so spoken
+prompts mix into the same captured stream and are converted if the head unit's
+audio config differs. Short system sounds use the first available system,
+guidance or media stream and are converted to its PCM format.
 
 Capture needs `RECORD_AUDIO` and screen-capture consent once per projection
 session. While capture is active the service saves the phone's media volume and
@@ -175,6 +274,12 @@ only allowed while the session is actually projecting. This closes the race
 where the user accepts the capture prompt after disconnecting. The listener
 drops audio when there is no active session.
 
+`CarAudioTuning` keeps the 48 kHz stereo passthrough path with no silence gate
+and 20 ms DATA messages by default. A silence gate and optional 40 ms packing
+are implemented in `CarAudioPacer` behind that switch; they stay off until
+verified on the VW head unit. The media audio sender reuses one payload-free
+buffer per message and resolves the media-audio channel once per session.
+
 ## Light Car app protocol
 
 Light Car does not bundle third-party apps. `CarAppRegistry` is started in
@@ -184,8 +289,9 @@ is alive, even if no screen is open. It:
 - queries the package manager for exported services with
   `dev.jbrio.lightcar.action.APP` and protocol version `1` (the SDK client
   manifest declares the matching `<queries>` intent),
-- binds each app with a Messenger client and polls state every 500 ms
-  (140 ms while the interactive map page is visible),
+- binds each app with a Messenger client and polls each tool at its own
+  cadence (140 ms for an active map, 500 ms for media while projecting,
+  1.5 s for other tools and when idle),
 - rescans installed apps every 5 s, so apps installed later appear and removed
   apps unbind automatically, and
 - republishes a sorted list of `ProjectedApp` snapshots to the controller.

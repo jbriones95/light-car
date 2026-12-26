@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.IBinder
 import android.os.Looper
 import android.os.Message
@@ -87,6 +88,7 @@ class LightCarAppClient internal constructor(
     private val appContext: Context = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
     private val lifecycleLock = Any()
+    private val stateLock = Any()
     private var wanted = false
     private var generation = 0L
     private var bound = false
@@ -94,7 +96,7 @@ class LightCarAppClient internal constructor(
     private val _state = MutableStateFlow(LightCarAppState(status = "Starting..."))
     val state: StateFlow<LightCarAppState> = _state.asStateFlow()
 
-    private val replyMessenger = Messenger(Handler(Looper.getMainLooper()) { message ->
+    private val replyMessenger = Messenger(Handler(replyThread.looper) { message ->
         if (message.what == LightCarProtocol.MSG_STATE_REPLY) {
             if (isWanted()) applyState(message.data)
             true
@@ -107,9 +109,12 @@ class LightCarAppClient internal constructor(
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
             if (!isWanted()) return
             remote = service?.let(::Messenger)
+            clearCachedMap()
             Log.i(TAG, "Light Car app connected: ${info.packageName}")
             if (remote == null) {
-                _state.value = _state.value.copy(ready = false, status = "Not available", error = "Empty service binder")
+                synchronized(stateLock) {
+                    _state.value = _state.value.copy(ready = false, status = "Not available", error = "Empty service binder")
+                }
             } else {
                 requestState()
             }
@@ -166,7 +171,9 @@ class LightCarAppClient internal constructor(
             }
         }
         if (failed) {
-            _state.value = _state.value.copy(ready = false, status = "Not available", error = "Could not connect")
+            synchronized(stateLock) {
+                _state.value = _state.value.copy(ready = false, status = "Not available", error = "Could not connect")
+            }
         } else if (ok) {
             Log.i(TAG, "Bound to Light Car app ${info.packageName}")
         }
@@ -198,14 +205,20 @@ class LightCarAppClient internal constructor(
                 current
             }
             if (wasBound) runCatching { appContext.unbindService(connection) }
-            _state.value = _state.value.copy(ready = false, status = "Not connected")
+            clearCachedMap()
+            synchronized(stateLock) {
+                _state.value = _state.value.copy(ready = false, status = "Not connected")
+            }
         }
     }
 
     /** The bound service process died; unbind and retry while Light Car still wants it. */
     private fun connectionLost() {
         remote = null
-        _state.value = _state.value.copy(ready = false, status = "Reconnecting...")
+        clearCachedMap()
+        synchronized(stateLock) {
+            _state.value = _state.value.copy(ready = false, status = "Reconnecting...")
+        }
         runOnMain {
             val shouldReconnect = synchronized(lifecycleLock) {
                 val wasBound = bound
@@ -225,6 +238,9 @@ class LightCarAppClient internal constructor(
         if (!isWanted()) return
         val messenger = remote ?: return
         val request = Message.obtain(null, LightCarProtocol.MSG_STATE_REQUEST).apply {
+            data = Bundle().apply {
+                putInt(LightCarProtocol.KEY_MAP_KNOWN_REVISION, knownMapRevision())
+            }
             replyTo = replyMessenger
         }
         try {
@@ -293,9 +309,24 @@ class LightCarAppClient internal constructor(
         sendCommandBundle(data)
     }
 
+    private fun knownMapRevision(): Int {
+        val current = _state.value
+        return if (current.mapRevision > 0 && current.mapImage?.isNotEmpty() == true) current.mapRevision else 0
+    }
+
+    private fun clearCachedMap() {
+        synchronized(stateLock) {
+            val current = _state.value
+            if (current.mapImage != null || current.mapRevision != 0 || current.mapMime.isNotEmpty()) {
+                _state.value = current.copy(mapImage = null, mapRevision = 0, mapMime = "")
+            }
+        }
+    }
+
     private fun sendCommandBundle(data: Bundle) {
         if (!isWanted()) return
         val messenger = remote ?: return
+        data.putInt(LightCarProtocol.KEY_MAP_KNOWN_REVISION, knownMapRevision())
         val message = Message.obtain(null, LightCarProtocol.MSG_COMMAND).apply {
             this.data = data
             replyTo = replyMessenger
@@ -308,35 +339,49 @@ class LightCarAppClient internal constructor(
     }
 
     private fun applyState(data: Bundle?) {
-        val ready = data?.getBoolean(LightCarProtocol.KEY_READY, false) ?: false
-        _state.value = LightCarAppState(
-            ready = ready,
-            status = data?.getString(LightCarProtocol.KEY_STATUS).orEmpty(),
-            title = data?.getString(LightCarProtocol.KEY_TITLE).orEmpty(),
-            subtitle = data?.getString(LightCarProtocol.KEY_SUBTITLE).orEmpty(),
-            album = data?.getString(LightCarProtocol.KEY_ALBUM).orEmpty(),
-            playing = data?.getBoolean(LightCarProtocol.KEY_PLAYING, false) ?: false,
-            buffering = data?.getBoolean(LightCarProtocol.KEY_BUFFERING, false) ?: false,
-            hasQueue = data?.getBoolean(LightCarProtocol.KEY_HAS_QUEUE, false) ?: false,
-            positionMs = data?.getLong(LightCarProtocol.KEY_POSITION_MS, 0L) ?: 0L,
-            durationMs = data?.getLong(LightCarProtocol.KEY_DURATION_MS, 0L) ?: 0L,
-            error = data?.getString(LightCarProtocol.KEY_ERROR).orEmpty(),
-            itemIds = data?.getStringArrayList(LightCarProtocol.KEY_ITEM_IDS).orEmpty(),
-            itemTitles = data?.getStringArrayList(LightCarProtocol.KEY_ITEM_TITLES).orEmpty(),
-            itemSubtitles = data?.getStringArrayList(LightCarProtocol.KEY_ITEM_SUBTITLES).orEmpty(),
-            activeItem = data?.getInt(LightCarProtocol.KEY_ACTIVE_ITEM, -1) ?: -1,
-            shuffle = data?.getBoolean(LightCarProtocol.KEY_SHUFFLE, false) ?: false,
-            mapImage = data?.getByteArray(LightCarProtocol.KEY_MAP_IMAGE),
-            mapRevision = data?.getInt(LightCarProtocol.KEY_MAP_REVISION, 0) ?: 0,
-            mapMime = data?.getString(LightCarProtocol.KEY_MAP_MIME).orEmpty(),
-            speedMps = data?.getFloat(LightCarProtocol.KEY_SPEED_MPS, 0f) ?: 0f,
-            speedLimitMps = data?.getFloat(LightCarProtocol.KEY_SPEED_LIMIT_MPS, -1f) ?: -1f,
-        )
+        synchronized(stateLock) {
+            val ready = data?.getBoolean(LightCarProtocol.KEY_READY, false) ?: false
+            val previous = _state.value
+            val revision = data?.getInt(LightCarProtocol.KEY_MAP_REVISION, 0) ?: 0
+            val incomingImage = data?.getByteArray(LightCarProtocol.KEY_MAP_IMAGE)
+            // An app may omit unchanged map bytes when it sees our known revision.
+            val mapImage = incomingImage ?: previous.mapImage?.takeIf {
+                revision == previous.mapRevision && it.isNotEmpty()
+            }
+            _state.value = LightCarAppState(
+                ready = ready,
+                status = data?.getString(LightCarProtocol.KEY_STATUS).orEmpty(),
+                title = data?.getString(LightCarProtocol.KEY_TITLE).orEmpty(),
+                subtitle = data?.getString(LightCarProtocol.KEY_SUBTITLE).orEmpty(),
+                album = data?.getString(LightCarProtocol.KEY_ALBUM).orEmpty(),
+                playing = data?.getBoolean(LightCarProtocol.KEY_PLAYING, false) ?: false,
+                buffering = data?.getBoolean(LightCarProtocol.KEY_BUFFERING, false) ?: false,
+                hasQueue = data?.getBoolean(LightCarProtocol.KEY_HAS_QUEUE, false) ?: false,
+                positionMs = data?.getLong(LightCarProtocol.KEY_POSITION_MS, 0L) ?: 0L,
+                durationMs = data?.getLong(LightCarProtocol.KEY_DURATION_MS, 0L) ?: 0L,
+                error = data?.getString(LightCarProtocol.KEY_ERROR).orEmpty(),
+                itemIds = data?.getStringArrayList(LightCarProtocol.KEY_ITEM_IDS).orEmpty(),
+                itemTitles = data?.getStringArrayList(LightCarProtocol.KEY_ITEM_TITLES).orEmpty(),
+                itemSubtitles = data?.getStringArrayList(LightCarProtocol.KEY_ITEM_SUBTITLES).orEmpty(),
+                activeItem = data?.getInt(LightCarProtocol.KEY_ACTIVE_ITEM, -1) ?: -1,
+                shuffle = data?.getBoolean(LightCarProtocol.KEY_SHUFFLE, false) ?: false,
+                icon = data?.getString(LightCarProtocol.KEY_ICON).orEmpty(),
+                mapImage = mapImage,
+                mapRevision = revision,
+                mapMime = data?.getString(LightCarProtocol.KEY_MAP_MIME).orEmpty(),
+                maneuver = data?.getString(LightCarProtocol.KEY_MANEUVER).orEmpty(),
+                speedMps = data?.getFloat(LightCarProtocol.KEY_SPEED_MPS, 0f) ?: 0f,
+                speedLimitMps = data?.getFloat(LightCarProtocol.KEY_SPEED_LIMIT_MPS, -1f) ?: -1f,
+            )
+        }
     }
 
     private companion object {
         const val TAG = "LightCarApps"
         const val REBIND_DELAY_MS = 1_000L
+        val replyThread: HandlerThread by lazy {
+            HandlerThread("LightCarAppReplies").apply { start() }
+        }
     }
 }
 

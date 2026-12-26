@@ -19,6 +19,18 @@ object LightCallAudio {
     private const val TAG = "LightCallAudio"
     private const val POLL_MS = 300L
 
+    /**
+     * Optional sink for routing failures the host wants in a visible
+     * connection log. Messages are written for the user, not raw stacks.
+     */
+    @Volatile
+    var diagnostics: ((String) -> Unit)? = null
+
+    private fun report(message: String) {
+        Log.w(TAG, message)
+        runCatching { diagnostics?.invoke(message) }
+    }
+
     private val lock = Any()
     @Volatile
     private var running = false
@@ -29,15 +41,22 @@ object LightCallAudio {
     private var previousDevice: AudioDeviceInfo? = null
     private var changedSpeaker = false
     private var changedDevice = false
+    private var speakerRouteFailed = false
 
     fun start(context: Context) {
         synchronized(lock) {
             if (running) return
             running = true
             val appContext = context.applicationContext
-            thread = Thread({ watch(appContext) }, "light-call-audio").apply {
-                isDaemon = true
-                start()
+            try {
+                thread = Thread({ watch(appContext) }, "light-call-audio").apply {
+                    isDaemon = true
+                    start()
+                }
+            } catch (e: Throwable) {
+                running = false
+                thread = null
+                throw e
             }
         }
     }
@@ -58,6 +77,7 @@ object LightCallAudio {
 
     private fun watch(context: Context) {
         val audio = runCatching { context.getSystemService(AudioManager::class.java) }.getOrNull()
+        if (audio == null) report("Call audio routing unavailable: audio service not found")
         try {
             while (running) {
                 if (audio != null) {
@@ -84,9 +104,13 @@ object LightCallAudio {
             // A Bluetooth or wired device (including a paired car kit) is
             // already handling the call; leave it selected.
             forgetOverride()
+            speakerRouteFailed = false
             return
         }
-        if (current?.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) return
+        if (current?.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) {
+            speakerRouteFailed = false
+            return
+        }
 
         if (!changedSpeaker && !changedDevice) {
             previousDevice = current
@@ -102,6 +126,7 @@ object LightCallAudio {
             if (!changedDevice) Log.i(TAG, "Call audio routed to phone speaker")
             changedDevice = true
             changedSpeaker = false
+            speakerRouteFailed = false
             return
         }
 
@@ -109,6 +134,10 @@ object LightCallAudio {
         if (runCatching { audio.isSpeakerphoneOn = true }.isSuccess) {
             if (!changedSpeaker) Log.i(TAG, "Call audio routed to speakerphone")
             changedSpeaker = true
+            speakerRouteFailed = false
+        } else if (!speakerRouteFailed) {
+            speakerRouteFailed = true
+            report("Call audio could not be routed to the phone speaker")
         }
     }
 
@@ -124,15 +153,20 @@ object LightCallAudio {
                     } else {
                         audio.clearCommunicationDevice()
                     }
+                }.onFailure {
+                    report("Could not restore call audio routing: ${it.message ?: it::class.simpleName}")
                 }
             }
             changedDevice = false
         }
         if (changedSpeaker) {
             @Suppress("DEPRECATION")
-            runCatching { audio.isSpeakerphoneOn = previousSpeakerOn }
+            runCatching { audio.isSpeakerphoneOn = previousSpeakerOn }.onFailure {
+                report("Could not restore the speakerphone setting: ${it.message ?: it::class.simpleName}")
+            }
             changedSpeaker = false
         }
+        speakerRouteFailed = false
         previousDevice = null
     }
 

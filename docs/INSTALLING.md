@@ -6,6 +6,15 @@ Download the latest APK from the
 [Releases](https://github.com/jbriones95/light-car/releases/latest) page and
 copy it to the phone, or install it with one of the methods below.
 
+## Phone certificate
+
+Light Car ships with a self-signed development certificate that works on open
+head units and some cars. Most factory cars expect a certificate issued by
+Google. If your car rejects the connection, **Settings > Certificate** can
+import a PKCS#12 file or download one from the community repository after
+checking Google's CA. Using Google's certificate and key may violate Google's
+terms; use it only with your own car and at your own risk.
+
 ## With adb
 
 This is the simplest option for a development build:

@@ -2,6 +2,7 @@ package dev.jbrio.lightcar
 
 import android.util.Log
 import com.thelightphone.sdk.EntryPoint
+import com.thelightphone.sdk.LightCallAudio
 import com.thelightphone.sdk.LightEntryPoint
 import com.thelightphone.sdk.LightProjectionAudio
 import com.thelightphone.sdk.LightSdkApplication
@@ -10,6 +11,7 @@ import com.thelightphone.sdk.car.lightCarApps
 import com.thelightphone.sdk.stopProjectionAudioCapture
 import com.thelightphone.sdk.shared.LightServerData
 import dev.jbrio.lightcar.apps.CarAppRegistry
+import dev.jbrio.lightcar.car.CarLogLevel
 import dev.jbrio.lightcar.car.CarSessionState
 import kotlinx.coroutines.flow.StateFlow
 
@@ -32,6 +34,14 @@ object ToolEntryPoint : LightEntryPoint {
         CarSessionController.setLogFile(
             java.io.File(LightSdkApplication.appContext.filesDir, "connection.log"),
         )
+        // SDK capture and call-routing failures that affect the user belong
+        // in the same persisted log as session errors.
+        LightProjectionAudio.diagnostics = { message ->
+            CarLog.report(CarLogLevel.Warn, message)
+        }
+        LightCallAudio.diagnostics = { message ->
+            CarLog.report(CarLogLevel.Warn, message)
+        }
     }
 
     override suspend fun onToolCreate(serverData: StateFlow<LightServerData?>) {

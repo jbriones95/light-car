@@ -6,11 +6,14 @@ import com.thelightphone.sdk.car.LightCarAppInfo
 import com.thelightphone.sdk.car.LightCarAppState
 import com.thelightphone.sdk.car.LightCarApps
 import com.thelightphone.sdk.car.LightCarProtocol
+import dev.jbrio.lightcar.CarLog
 import dev.jbrio.lightcar.CarSessionController
 import dev.jbrio.lightcar.NavPage
 import dev.jbrio.lightcar.ProjectedApp
 import dev.jbrio.lightcar.ProjectedAppKind
 import dev.jbrio.lightcar.ProjectedItem
+import dev.jbrio.lightcar.car.CarLogLevel
+import dev.jbrio.lightcar.car.CarSessionState
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -75,10 +78,13 @@ private data class CachedMap(val revision: Int, val bytes: ByteArray?, val mime:
  */
 object CarAppRegistry {
     private const val TAG = "LightCarApps"
-    private const val POLL_MS = 500L
 
-    /** Faster polling while the interactive navigation map page is on screen. */
+    /** Polling tick: fast only while the interactive map page is visible. */
     private const val FAST_MAP_POLL_MS = 140L
+    private const val POLL_TICK_MS = 500L
+    private const val MEDIA_POLL_MS = 500L
+    private const val PROJECTED_POLL_MS = 1_500L
+    private const val IDLE_POLL_MS = 1_500L
     private const val REDISCOVER_MS = 5_000L
 
     private val lock = Any()
@@ -86,7 +92,10 @@ object CarAppRegistry {
     private var host: CarAppHost? = null
     private var scope: CoroutineScope? = null
     private var jobs: List<Job> = emptyList()
+    @Volatile
     private var lastPublished: List<ProjectedApp> = emptyList()
+    private val lastStates = HashMap<String, LightCarAppState>()
+    private val projected = HashMap<String, ProjectedApp>()
     private val mapImages = HashMap<String, CachedMap>()
 
     /** Starts discovery/binding/polling against the SDK host (production path). */
@@ -107,10 +116,34 @@ object CarAppRegistry {
                 newScope.launch {
                     runCatching { refreshInstalled() }
                         .onFailure { logWarn("Initial discovery failed: ${it.message}") }
+                    var nowMs = 0L
+                    val lastPolled = HashMap<String, Long>()
                     while (isActive) {
-                        runCatching { poll() }
-                            .onFailure { logWarn("App poll failed: ${it.message}") }
-                        delay(if (isMapPageVisible()) FAST_MAP_POLL_MS else POLL_MS)
+                        val snapshot = synchronized(lock) { clients.values.toList() }
+                        val state = CarSessionController.driveUi.value
+                        val opened = state.openedApp
+                        val activeMap = opened
+                            ?.takeIf { it.kind == ProjectedAppKind.NAVIGATION && state.navPage == NavPage.Map }
+                            ?.packageName
+                        val projecting = CarSessionController.state.value is CarSessionState.Projecting
+                        snapshot.forEach { client ->
+                            val packageName = client.info.packageName
+                            val interval = pollInterval(client.info.kind, packageName, activeMap, projecting)
+                            val last = lastPolled[packageName]
+                            if (last == null || nowMs - last >= interval) {
+                                runCatching { client.requestState() }
+                                    .onFailure { logWarn("State request failed for $packageName: ${it.message}") }
+                                lastPolled[packageName] = nowMs
+                            }
+                        }
+                        if (lastPolled.isNotEmpty()) {
+                            val names = snapshot.map { it.info.packageName }.toSet()
+                            lastPolled.keys.retainAll(names)
+                        }
+                        publish()
+                        val waitMs = if (activeMap != null) FAST_MAP_POLL_MS else POLL_TICK_MS
+                        nowMs += waitMs
+                        delay(waitMs)
                     }
                 },
                 newScope.launch {
@@ -139,6 +172,8 @@ object CarAppRegistry {
             scope = null
             host = null
             lastPublished = emptyList()
+            lastStates.clear()
+            projected.clear()
             mapImages.clear()
         }
         oldJobs.forEach { it.cancel() }
@@ -148,63 +183,63 @@ object CarAppRegistry {
     }
 
     /** Sends a command to one registered app. Returns false when it is not connected. */
-    fun command(packageName: String, command: String, itemIndex: Int = -1): Boolean {
-        val client = synchronized(lock) { clients[packageName] } ?: return false
-        return runCatching {
-            client.sendCommand(command, itemIndex)
-            true
-        }.getOrDefault(false)
-    }
+    fun command(packageName: String, command: String, itemIndex: Int = -1): Boolean =
+        sendToApp(packageName, "app command '$command'") { it.sendCommand(command, itemIndex) }
 
     /** Sends an address query to one registered app (projected search keyboard). */
-    fun search(packageName: String, query: String): Boolean {
-        val client = synchronized(lock) { clients[packageName] } ?: return false
-        return runCatching {
-            client.search(query)
-            true
-        }.getOrDefault(false)
-    }
+    fun search(packageName: String, query: String): Boolean =
+        sendToApp(packageName, "map search") { it.search(query) }
 
     /** Forwards a pan gesture to the projected map app. */
-    fun mapScroll(packageName: String, dx: Float, dy: Float): Boolean {
-        val client = synchronized(lock) { clients[packageName] } ?: return false
-        return runCatching {
-            client.mapScroll(dx, dy)
-            true
-        }.getOrDefault(false)
-    }
+    fun mapScroll(packageName: String, dx: Float, dy: Float): Boolean =
+        sendToApp(packageName, "map scroll") { it.mapScroll(dx, dy) }
 
     /** Forwards a pinch-zoom gesture to the projected map app. */
-    fun mapScale(packageName: String, factor: Float, focusX: Float, focusY: Float): Boolean {
-        val client = synchronized(lock) { clients[packageName] } ?: return false
-        return runCatching {
-            client.mapScale(factor, focusX, focusY)
-            true
-        }.getOrDefault(false)
-    }
+    fun mapScale(packageName: String, factor: Float, focusX: Float, focusY: Float): Boolean =
+        sendToApp(packageName, "map zoom") { it.mapScale(factor, focusX, focusY) }
 
     /** Tells the projected map app which part of its frame is visible. */
-    fun mapViewport(packageName: String, left: Float, top: Float, right: Float, bottom: Float): Boolean {
-        val client = synchronized(lock) { clients[packageName] } ?: return false
-        return runCatching {
-            client.mapViewport(left, top, right, bottom)
-            true
-        }.getOrDefault(false)
-    }
+    fun mapViewport(packageName: String, left: Float, top: Float, right: Float, bottom: Float): Boolean =
+        sendToApp(packageName, "map viewport") { it.mapViewport(left, top, right, bottom) }
 
     /** Asks the projected map app to recenter/follow the current location. */
-    fun mapLocate(packageName: String): Boolean {
+    fun mapLocate(packageName: String): Boolean =
+        sendToApp(packageName, "map locate") { it.mapLocate() }
+
+    /**
+     * A missing client returns false normally (the app is not bound yet and
+     * the controller retries). An exception means the binder or Messenger
+     * broke, so it is reported once to the connection log.
+     */
+    private inline fun sendToApp(
+        packageName: String,
+        action: String,
+        send: (CarAppConnection) -> Unit,
+    ): Boolean {
         val client = synchronized(lock) { clients[packageName] } ?: return false
         return runCatching {
-            client.mapLocate()
+            send(client)
             true
+        }.onFailure {
+            CarLog.report(
+                CarLogLevel.Warn,
+                "Could not send $action to $packageName: ${it.message ?: it::class.simpleName}",
+            )
         }.getOrDefault(false)
     }
 
-    private fun isMapPageVisible(): Boolean {
-        val state = CarSessionController.driveUi.value
-        val opened = state.openedApp ?: return false
-        return opened.kind == ProjectedAppKind.NAVIGATION && state.navPage == NavPage.Map
+    private fun pollInterval(
+        kind: String,
+        packageName: String,
+        activeMap: String?,
+        projecting: Boolean,
+    ): Long {
+        if (!projecting) return IDLE_POLL_MS
+        if (packageName == activeMap) return FAST_MAP_POLL_MS
+        val media = kind.equals("MEDIA", ignoreCase = true) ||
+            kind.equals("MUSIC", ignoreCase = true) ||
+            kind.equals("AUDIO", ignoreCase = true)
+        return if (media) MEDIA_POLL_MS else PROJECTED_POLL_MS
     }
 
     private fun refreshInstalled() {
@@ -261,27 +296,47 @@ object CarAppRegistry {
         if (removed.isNotEmpty()) {
             removed.forEach {
                 runCatching { it.disconnect() }
-                synchronized(lock) { mapImages.remove(it.info.packageName) }
+                synchronized(lock) {
+                    mapImages.remove(it.info.packageName)
+                    lastStates.remove(it.info.packageName)
+                    projected.remove(it.info.packageName)
+                }
             }
         }
         if (added.isNotEmpty() || removed.isNotEmpty()) publish()
     }
 
-    private fun poll() {
-        val snapshot = synchronized(lock) { clients.values.toList() }
-        snapshot.forEach { client ->
-            runCatching { client.requestState() }
-                .onFailure { logWarn("State request failed for ${client.info.packageName}: ${it.message}") }
-        }
-        publish()
-    }
-
     private fun publish() {
+        val snapshot = synchronized(lock) { clients.values.toList() }
+        if (snapshot.isEmpty()) {
+            if (lastPublished.isEmpty()) return
+            lastPublished = emptyList()
+            synchronized(lock) {
+                lastStates.clear()
+                projected.clear()
+            }
+            CarSessionController.updateApps(emptyList())
+            return
+        }
+        val anyChanged = synchronized(lock) {
+            snapshot.any { client -> lastStates[client.info.packageName] !== client.state.value }
+        }
+        if (!anyChanged && lastPublished.size == snapshot.size) return
         val apps = synchronized(lock) {
-            clients.values.mapNotNull { client ->
-                runCatching { map(client.info, client.state.value) }
-                    .onFailure { logWarn("Could not read ${client.info.packageName}: ${it.message}") }
-                    .getOrNull()
+            snapshot.mapNotNull { client ->
+                val packageName = client.info.packageName
+                val state = client.state.value
+                if (lastStates[packageName] === state) {
+                    projected[packageName]
+                } else {
+                    runCatching { map(client.info, state, projected[packageName]) }
+                        .onFailure { logWarn("Could not read $packageName: ${it.message}") }
+                        .getOrNull()
+                        ?.also {
+                            projected[packageName] = it
+                            lastStates[packageName] = state
+                        }
+                }
             }.sortedBy { it.label.lowercase() }
         }
         if (apps == lastPublished) return
@@ -294,10 +349,15 @@ object CarAppRegistry {
         }
     }
 
-    private fun map(info: LightCarAppInfo, state: LightCarAppState): ProjectedApp {
-        val kind = when (info.kind.uppercase()) {
-            LightCarProtocol.KIND_MEDIA, "MUSIC", "AUDIO" -> ProjectedAppKind.MEDIA
-            LightCarProtocol.KIND_NAVIGATION, "NAV" -> ProjectedAppKind.NAVIGATION
+    private fun map(info: LightCarAppInfo, state: LightCarAppState, previous: ProjectedApp?): ProjectedApp {
+        val kind = when {
+            info.kind.equals(LightCarProtocol.KIND_MEDIA, true) ||
+                info.kind.equals("MUSIC", true) ||
+                info.kind.equals("AUDIO", true) -> ProjectedAppKind.MEDIA
+
+            info.kind.equals(LightCarProtocol.KIND_NAVIGATION, true) ||
+                info.kind.equals("NAV", true) -> ProjectedAppKind.NAVIGATION
+
             else -> ProjectedAppKind.OTHER
         }
         // Keep the previous ByteArray instance while the revision is unchanged,
@@ -326,6 +386,7 @@ object CarAppRegistry {
             packageName = info.packageName,
             label = info.label,
             kind = kind,
+            icon = state.icon.trim().lowercase(),
             ready = state.ready,
             status = state.status,
             title = state.title,
@@ -337,21 +398,40 @@ object CarAppRegistry {
             positionMs = state.positionMs,
             durationMs = state.durationMs,
             error = state.error,
-            items = state.itemIds.indices.map { index ->
-                ProjectedItem(
-                    id = state.itemIds[index],
-                    title = state.itemTitles.getOrElse(index) { "" },
-                    subtitle = state.itemSubtitles.getOrElse(index) { "" },
-                )
-            },
+            items = itemsFor(state, previous?.items),
             activeItem = state.activeItem,
             shuffle = state.shuffle,
             mapImage = mapImage,
             mapRevision = state.mapRevision,
             mapMime = mapMime,
+            maneuver = state.maneuver,
             speedMps = state.speedMps,
             speedLimitMps = state.speedLimitMps,
         )
+    }
+
+    private fun itemsFor(state: LightCarAppState, previous: List<ProjectedItem>?): List<ProjectedItem> {
+        if (previous != null && previous.size == state.itemIds.size) {
+            var same = true
+            for (index in state.itemIds.indices) {
+                val item = previous[index]
+                if (item.id != state.itemIds[index] ||
+                    item.title != state.itemTitles.getOrElse(index) { "" } ||
+                    item.subtitle != state.itemSubtitles.getOrElse(index) { "" }
+                ) {
+                    same = false
+                    break
+                }
+            }
+            if (same) return previous
+        }
+        return state.itemIds.indices.map { index ->
+            ProjectedItem(
+                id = state.itemIds[index],
+                title = state.itemTitles.getOrElse(index) { "" },
+                subtitle = state.itemSubtitles.getOrElse(index) { "" },
+            )
+        }
     }
 
     private fun logInfo(message: String) {

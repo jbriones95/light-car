@@ -20,6 +20,76 @@ Build the APK with:
 
 The result is `tool/build/outputs/apk/debug/tool-debug.apk`.
 
+### Rendering guard
+
+The projected canvas was checked before and after the map/control/text split by
+rendering 13 representative pages on the device (empty launcher, launcher,
+media now playing/library/empty, map, map loading, nav search empty/typing, nav
+results/empty, other app, navigation app page) with a pinned clock and hashing
+the 1920x1080 ARGB pixels. All 13 SHA-256 hashes were identical. The probe
+itself was temporary and is not in the tree.
+
+### Release checks
+
+Release APKs are built and published by `.github/workflows/release.yml` on
+GitHub Actions, not on a local machine. Pushing a `v<version>` tag or manually
+dispatching the workflow with that tag runs the plugin, tool and SDK client
+tests, release lint and `:tool:assembleRelease`, then uploads
+`light-car-<version>.apk` to the GitHub release. The tag must match
+`versionName` in `tool/lighttool.toml`; release notes live in
+`.github/release-notes/<version>.md`.
+
+The same checks can be run locally before tagging:
+
+```powershell
+.\gradlew.bat :tool:lintRelease :tool:assembleRelease
+```
+
+- Lint: 0 errors, 6 warnings. The warnings are the generated manifest's
+  portrait orientation (2), the generated manifest missing an application icon,
+  `UseCompatLoadingForDrawables` in the canvas icon loader,
+  `CustomX509TrustManager` on the trust-all Wi-Fi path, and `UseKtx` on
+  `Bitmap.createBitmap`.
+- R8 release build succeeds. R8 prints "An error occurred when parsing kotlin
+  metadata" because AGP 8.12.3's bundled R8 is older than Kotlin 2.3.20; there
+  are no missing-class or resource errors.
+- Release APK signing: the repo contains no production signing key, so
+  `tool-release.apk` is signed with the public Light SDK dev key
+  (`CN=LightSDK Dev`, `sdk/keys/lightsdk-dev.jks`, password `android`). Do not
+  treat a locally built release APK as production-signed. The APK contains the
+  dev TLS certificate asset (`assets/lightcar-tls.p12`) and no keystore.
+
+## Audio path measurements
+
+Measured on the Light Phone III against a temporary fake head unit advertising
+the VW MIB3 audio config: media audio 48 kHz stereo 16-bit, guidance 16 kHz
+mono. A temporary probe fed synthetic 20 ms chunks (silence or a 440 Hz tone)
+directly into the media-audio sender; 20-second windows; percentages are of one
+CPU core from `/proc/<pid>/task/*/stat`.
+
+| Build / config | Input | Media DATA / 20s | PCM bytes / 20s | ACKs / 20s | TLS records in / out | DefaultDispatch threads | Probe thread | lightcar-video |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| Debug, default (gate off, 20 ms) | silence | 1026 | 3,939,840 | 1026 | 1047 / 1047 | 12.93% + 2.00% | 14.73% | 1.00% |
+| Debug, `SILENCE_GATE_CHUNKS=2` | silence | 0 media (7 guidance chime) | 0 media | 7 | 28 / 28 | 2.20% | 2.25% | 1.20% |
+| Debug, `PACK_CHUNKS=2` | tone | 510 | 3,916,800 | 510 | 531 / 531 | 7.65% + 2.05% | 9.44% | 1.50% |
+| Release, default | tone | 1028 | 3,947,520 | 1028 | 1049 / 1049 | 3.60% + 0.50% | 5.80% | 0.50% |
+
+Results:
+
+- The silence gate stops continuous silence forwarding (1026 to 0 media frames
+  in 20 s) and cuts `DefaultDispatch` from about 14.9% to 2.2% in debug.
+- 40 ms packing halves audio DATA messages and ACKs (1026 to 510) for the same
+  PCM payload, cutting `DefaultDispatch` from about 14.9% to 9.7% in debug.
+- Release is much cheaper than debug for the default path: about 4.1% vs 14.9%
+  `DefaultDispatch`, 5.8% vs 14.7% probe thread, 0.5% vs 1.0% video thread.
+- The probe fed PCM directly instead of through MediaProjection playback
+  capture, so the capture thread's own cost is not in the probe column. Earlier
+  live-capture device runs put the audio thread at 11-15% in debug.
+- Both switches remain off in `CarAudioTuning`, pending a VW-recorded check
+  that the head unit accepts 40 ms audio DATA and that gating does not clip
+  speech or music starts. The guidance channel's connection chime produced 7
+  frames and is counted separately from media audio.
+
 ## Testing on a phone and car
 
 1. Install the debug APK:
@@ -85,7 +155,9 @@ Useful lines:
   phone speaker mute is active
 
 The connection log is written to `files/connection.log` inside the app (open
-**Connection log** from **Settings** or from the Drive session page).
+**Connection log** from **Settings** or from the Drive session page). Touch
+coordinates, steering-wheel presses, pings, acknowledgements and audio chunks
+are not persisted; touch actions are only logged to logcat in debug builds.
 
 ## Common issues
 

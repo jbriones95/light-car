@@ -1,6 +1,7 @@
 package dev.jbrio.lightcar
 
 import android.Manifest
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -17,6 +18,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -55,9 +57,11 @@ import com.thelightphone.sdk.ui.gridUnitsAsDp
 import com.thelightphone.sdk.ui.verticalGridUnitsAsDp
 import com.thelightphone.sdk.ui.lightClickable
 import dev.jbrio.lightcar.car.CarSessionState
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class DriveViewModel(audio: LightAudio) : LightViewModel<Unit>() {
     private val voice = audio.newVoice()
@@ -181,11 +185,10 @@ class DriveScreen(private val sealed: SealedLightActivity) :
                         .padding(horizontal = 1f.gridUnitsAsDp()),
                 ) { currentPage ->
                     if (currentPage == 0) {
-                        val opened = drive.openedApp
-                        when {
-                            opened != null -> PhoneAppPage(opened, drive.showLibrary)
-                            drive.apps.isNotEmpty() -> PhoneAppLauncher(drive.apps)
-                            else -> Column(modifier = Modifier.fillMaxSize()) {
+                        when (drive.previewPage()) {
+                            PreviewPage.App -> drive.openedApp?.let { PhoneAppPage(it, drive.showLibrary) }
+                            PreviewPage.Launcher -> PhoneAppLauncher(drive.apps)
+                            PreviewPage.Empty -> Column(modifier = Modifier.fillMaxSize()) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier.padding(vertical = 1.5f.verticalGridUnitsAsDp()),
@@ -256,22 +259,20 @@ class DriveScreen(private val sealed: SealedLightActivity) :
                             Spacer(modifier = Modifier.height(0.5f.verticalGridUnitsAsDp()))
                             LightRule()
 
-                            if (carAudioActive) {
-                                LightInfoRow(
+                            when (carAudioRow(carAudioActive, projecting)) {
+                                CarAudioRow.Active -> LightInfoRow(
                                     title = "Car audio on",
                                     icon = LightIcons.SPEAKER_ON,
                                     detail = "Phone media muted while projecting",
                                 )
-                            } else if (projecting) {
-                                LightMenuRow(
+                                CarAudioRow.TurnOn -> LightMenuRow(
                                     title = "Turn on car audio",
                                     icon = LightIcons.SPEAKER_ON,
                                     detail = "Allow audio capture for media apps",
                                     showArrow = false,
                                     onClick = { scope.launch { ensureCarAudio() } },
                                 )
-                            } else {
-                                LightInfoRow(
+                                CarAudioRow.Off -> LightInfoRow(
                                     title = "Car audio",
                                     icon = LightIcons.SPEAKER_MUTED,
                                     detail = "Turns on when projecting",
@@ -285,8 +286,7 @@ class DriveScreen(private val sealed: SealedLightActivity) :
                                     detail = "Play a short sound in the car",
                                     showArrow = false,
                                     onClick = {
-                                        viewModel.playChime()
-                                        CarSessionController.playChime()
+                                        if (!CarSessionController.playChime()) viewModel.playChime()
                                     },
                                 )
                                 LightMenuRow(
@@ -313,9 +313,7 @@ class DriveScreen(private val sealed: SealedLightActivity) :
                                 onClick = { navigateTo(::LogScreen) },
                             )
 
-                            val shownError = error?.takeIf { it.isNotBlank() }
-                                ?: drive.videoError.takeIf { it.isNotBlank() }
-                            shownError?.let {
+                            previewError(error, drive.videoError)?.let {
                                 LightText(
                                     text = it,
                                     variant = LightTextVariant.Detail,
@@ -343,10 +341,17 @@ class DriveScreen(private val sealed: SealedLightActivity) :
     }
 }
 
-private fun ProjectedApp.icon(): LightIconConfiguration = when (kind) {
-    ProjectedAppKind.MEDIA -> LightIcons.MEDIA
-    ProjectedAppKind.NAVIGATION -> LightIcons.MAP
-    ProjectedAppKind.OTHER -> LightIcons.LIST
+private fun ProjectedApp.iconConfiguration(): LightIconConfiguration = when (icon.trim().lowercase()) {
+    "podcast", "podcasts", "microphone", "mic" -> LightIcons.PODCASTS
+    "audiobook", "audiobooks", "book", "books" -> LightIcons.AUDIOBOOK
+    "music", "note" -> LightIcons.MUSIC
+    "map", "maps", "navigation" -> LightIcons.MAPS
+    "app", "tool", "list", "other" -> LightIcons.LIST
+    else -> when (kind) {
+        ProjectedAppKind.MEDIA -> LightIcons.MUSIC
+        ProjectedAppKind.NAVIGATION -> LightIcons.MAPS
+        ProjectedAppKind.OTHER -> LightIcons.LIST
+    }
 }
 
 @Composable
@@ -370,7 +375,7 @@ private fun PhoneAppLauncher(apps: List<ProjectedApp>) {
         apps.forEach { app ->
             LightMenuRow(
                 title = app.label,
-                icon = app.icon(),
+                icon = app.iconConfiguration(),
                 detail = app.launcherDetail,
                 onClick = { CarSessionController.openApp(app.packageName) },
             )
@@ -386,7 +391,7 @@ private fun PhoneAppPage(app: ProjectedApp, showLibrary: Boolean) {
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.padding(vertical = 1.5f.verticalGridUnitsAsDp()),
             ) {
-                LightIcon(icon = LightIcons.MEDIA, size = 4f, contentDescription = null)
+                LightIcon(icon = app.iconConfiguration(), size = 4f, contentDescription = null)
                 Column(modifier = Modifier.padding(start = 1f.gridUnitsAsDp())) {
                     LightText(text = "Library", variant = LightTextVariant.Heading)
                     LightText(
@@ -409,7 +414,7 @@ private fun PhoneAppPage(app: ProjectedApp, showLibrary: Boolean) {
                     app.items.forEachIndexed { index, item ->
                         LightMenuRow(
                             title = item.title,
-                            icon = if (index == app.activeItem) LightIcons.PLAY else LightIcons.MEDIA,
+                            icon = if (index == app.activeItem) LightIcons.PLAY else app.iconConfiguration(),
                             detail = item.subtitle,
                             showArrow = false,
                             onClick = {
@@ -427,7 +432,7 @@ private fun PhoneAppPage(app: ProjectedApp, showLibrary: Boolean) {
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.padding(vertical = 1.5f.verticalGridUnitsAsDp()),
             ) {
-                LightIcon(icon = app.icon(), size = 4f, contentDescription = null)
+                LightIcon(icon = app.iconConfiguration(), size = 4f, contentDescription = null)
                 Column(modifier = Modifier.padding(start = 1f.gridUnitsAsDp())) {
                     LightText(
                         text = app.displayTitle,
@@ -463,43 +468,9 @@ private fun PhoneAppPage(app: ProjectedApp, showLibrary: Boolean) {
             Spacer(modifier = Modifier.weight(1f))
         }
         if (app.kind == ProjectedAppKind.MEDIA) {
-            val pauseIcon = app.playing || app.buffering
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 1f.verticalGridUnitsAsDp()),
-            ) {
-                PhoneTransportButton("BACK", LightIcons.BACK) { CarSessionController.openApp(null) }
-                PhoneTransportButton("PREV", LightIcons.REWIND) {
-                    CarSessionController.appCommand(com.thelightphone.sdk.car.LightCarProtocol.CMD_PREVIOUS)
-                }
-                PhoneTransportButton(if (pauseIcon) "PAUSE" else "PLAY", if (pauseIcon) LightIcons.PAUSE else LightIcons.PLAY) {
-                    CarSessionController.appCommand(com.thelightphone.sdk.car.LightCarProtocol.CMD_TOGGLE)
-                }
-                PhoneTransportButton("NEXT", LightIcons.FAST_FORWARD) {
-                    CarSessionController.appCommand(com.thelightphone.sdk.car.LightCarProtocol.CMD_NEXT)
-                }
-                PhoneTransportButton(if (showLibrary) "PLAYER" else "LIBRARY", LightIcons.LIST) {
-                    CarSessionController.toggleLibrary()
-                }
-            }
+            PhonePreviewControls(mediaPreviewControls(app, showLibrary))
         } else if (app.kind == ProjectedAppKind.NAVIGATION) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 1f.verticalGridUnitsAsDp()),
-            ) {
-                PhoneTransportButton("BACK", LightIcons.BACK) { CarSessionController.openApp(null) }
-                PhoneTransportButton(
-                    app.navigationActionLabel,
-                    if (app.playing) LightIcons.PAUSE else LightIcons.PLAY,
-                ) {
-                    CarSessionController.appCommand(com.thelightphone.sdk.car.LightCarProtocol.CMD_TOGGLE)
-                }
-                PhoneTransportButton("NEXT", LightIcons.FAST_FORWARD) {
-                    CarSessionController.appCommand(com.thelightphone.sdk.car.LightCarProtocol.CMD_NEXT)
-                }
-            }
+            PhonePreviewControls(navigationPreviewControls(app))
         } else {
             LightMenuRow(
                 title = "Back to apps",
@@ -515,9 +486,14 @@ private fun PhoneAppPage(app: ProjectedApp, showLibrary: Boolean) {
 private fun PhoneNavPreview(app: ProjectedApp, modifier: Modifier = Modifier) {
     val revision = app.mapRevision
     val bytes = app.mapImage
-    val bitmap = remember(revision, bytes) {
-        if (bytes == null || revision == 0) null
-        else runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }.getOrNull()
+    val bitmap by produceState<Bitmap?>(initialValue = null, revision, bytes) {
+        value = if (bytes == null || revision == 0) {
+            null
+        } else {
+            withContext(Dispatchers.Default) {
+                decodeMapPreview(bytes)
+            }
+        }
     }
     val colors = LightThemeTokens.colors
     Box(
@@ -526,9 +502,10 @@ private fun PhoneNavPreview(app: ProjectedApp, modifier: Modifier = Modifier) {
             .background(colors.background),
         contentAlignment = Alignment.Center,
     ) {
-        if (bitmap != null) {
+        val preview = bitmap
+        if (preview != null) {
             Image(
-                bitmap = bitmap.asImageBitmap(),
+                bitmap = preview.asImageBitmap(),
                 contentDescription = "Projected map preview",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
@@ -541,6 +518,49 @@ private fun PhoneNavPreview(app: ProjectedApp, modifier: Modifier = Modifier) {
             )
         }
     }
+}
+
+private fun decodeMapPreview(bytes: ByteArray): Bitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds) }
+    val width = bounds.outWidth
+    val height = bounds.outHeight
+    if (width <= 0 || height <= 0) return null
+    var sample = 1
+    while (maxOf(width, height) / sample > 720) sample *= 2
+    val options = BitmapFactory.Options().apply {
+        inSampleSize = sample
+        inPreferredConfig = Bitmap.Config.ARGB_8888
+    }
+    return runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options) }.getOrNull()
+}
+
+@Composable
+private fun PhonePreviewControls(controls: List<PreviewControl>) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 1f.verticalGridUnitsAsDp()),
+    ) {
+        controls.forEach { control ->
+            PhoneTransportButton(control.label, control.icon.lightIcon()) {
+                when (val action = control.action) {
+                    PreviewControlAction.Back -> CarSessionController.openApp(null)
+                    is PreviewControlAction.AppCommand -> CarSessionController.appCommand(action.command)
+                    PreviewControlAction.ToggleLibrary -> CarSessionController.toggleLibrary()
+                }
+            }
+        }
+    }
+}
+
+private fun PreviewControlIcon.lightIcon(): LightIconConfiguration = when (this) {
+    PreviewControlIcon.Back -> LightIcons.BACK
+    PreviewControlIcon.Previous -> LightIcons.REWIND
+    PreviewControlIcon.Play -> LightIcons.PLAY
+    PreviewControlIcon.Pause -> LightIcons.PAUSE
+    PreviewControlIcon.Next -> LightIcons.FAST_FORWARD
+    PreviewControlIcon.Library -> LightIcons.LIST
 }
 
 @Composable
@@ -572,4 +592,5 @@ fun ByteArray.toPcm16Shorts(): ShortArray =
         val high = this[index * 2 + 1].toInt()
         (low or (high shl 8)).toShort()
     }
+
 

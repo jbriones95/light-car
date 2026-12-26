@@ -1,6 +1,7 @@
 package dev.jbrio.lightcar.car
 
 import com.thelightphone.sdk.LightUsbAccessoryConnection
+import dev.jbrio.lightcar.CarLogRing
 import javax.net.ssl.KeyManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -9,26 +10,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-
-sealed interface CarSessionState {
-    data object Idle : CarSessionState
-    data class Connecting(val target: String) : CarSessionState
-    data class Handshaking(val detail: String) : CarSessionState
-    data object Discovering : CarSessionState
-    data class ConnectingChannels(val open: Int, val total: Int) : CarSessionState
-    data class Projecting(val videoSession: Int, val headUnit: String) : CarSessionState
-    data class Connected(val detail: String) : CarSessionState
-    data class Stopped(val reason: String) : CarSessionState
-    data class Failed(val reason: String) : CarSessionState
-}
-
-enum class CarLogLevel { Info, Warn, Error }
-
-data class CarLogLine(val timeMs: Long, val level: CarLogLevel, val text: String)
-
-data class CarVideoFrame(val timestampMicros: Long, val h264: ByteArray)
 
 /**
  * The phone side of an Android Auto projection session.
@@ -43,114 +25,116 @@ data class CarVideoFrame(val timestampMicros: Long, val h264: ByteArray)
  * - H.264 DATA frames with an ack-paced window and separate codec config,
  * - ping keepalive and silence watchdog,
  * - touch/steering-wheel input and sensor requests.
+ *
+ * The session owns lifecycle, framing, TLS setup and sends. Incoming message
+ * routing lives in [AaMessageHandler], channels in [AaChannelTable], audio in
+ * [AaAudioSender], video pacing in [AaVideoPump] and keepalive in
+ * [AaWatchdog].
  */
-class AaSession(
+class AaSession internal constructor(
     private val targetLabel: String,
     private val linkFactory: () -> AaLink,
     private val keyManager: KeyManager,
     private val onInput: (AaInputEvent) -> Unit = {},
     private val onCarAudio: (ByteArray) -> Unit = {},
     private val onLogLine: (CarLogLine) -> Unit = {},
-    private val phoneName: String = "Light Phone 3",
+    internal val phoneName: String = "Light Phone 3",
     private val certificateNote: String = "",
     /** Whether the phone originates pings; like the official phone, only on Wi-Fi. */
     private val sendPings: Boolean = true,
+    /** Called when the head unit regains video focus or starts video. */
+    private val onVideoRefresh: () -> Unit = {},
+    /** Pre-TLS rules for this link; tests shorten its timeout and stale limit. */
+    internal val handshakePolicy: AaHandshakePolicy = AaHandshakePolicy(),
 ) {
     private val _state = MutableStateFlow<CarSessionState>(CarSessionState.Idle)
     val state: StateFlow<CarSessionState> = _state
 
     private val _log = MutableStateFlow<List<CarLogLine>>(emptyList())
     val log: StateFlow<List<CarLogLine>> = _log
+    private val logLock = Any()
+    private val logRing = CarLogRing(LOG_CAPACITY)
 
+    @Volatile
     private var link: AaLink? = null
+    @Volatile
     private var tls: AaTls? = null
     private val assembler = AaMessageAssembler()
+    @Volatile
     private var job: Job? = null
+    @Volatile
     private var sessionScope: CoroutineScope? = null
 
     private val lifecycleLock = Any()
     @Volatile
     private var stopped = false
     private val resourceLock = Any()
+    private val sendLock = Any()
 
     /** The exception behind the last [CarSessionState.Failed], for stack traces. */
     @Volatile
     var lastFailure: Throwable? = null
         private set
 
+    /**
+     * True when the link failed before the head unit started talking, so a
+     * fresh accessory connection may succeed.
+     */
     @Volatile
-    private var lastInboundMs = System.currentTimeMillis()
+    var retryableFailure: Boolean = false
+        private set
 
-    @Volatile
-    private var lastPingMs = 0L
+    internal val channelTable = AaChannelTable(this)
 
-    @Volatile
-    private var pingsInFlight = 0
+    internal val videoPump = AaVideoPump(
+        table = channelTable,
+        canSend = { link != null },
+        stopped = { isStopped },
+        sendData = { channelId, body ->
+            send(channelId, AaMessageType.SPECIFIC, encrypted = true, AaMediaId.DATA, body)
+        },
+        sendConfig = { channelId, data ->
+            send(channelId, AaMessageType.SPECIFIC, encrypted = true, AaMediaId.CODEC_CONFIG, data)
+        },
+    )
 
-    /** Once the head unit has pinged, enforce the negotiated silence timeout. */
-    @Volatile
-    private var pingEvidence = false
+    private val audioSender = AaAudioSender(
+        table = channelTable,
+        sendPayload = { channelId, messageType, encrypted, payload ->
+            sendPayload(channelId, messageType, encrypted, payload)
+        },
+        log = { level, text -> log(level, text) },
+    )
 
-    private var watchdog: Thread? = null
-    private var pingIntervalMs = 1_000L
-    private var deadAfterMs = 20_000L
+    internal val watchdog = AaWatchdog(
+        sendPings = sendPings,
+        running = { !isStopped },
+        onPing = {
+            send(
+                AaChannel.CONTROL,
+                AaMessageType.SPECIFIC,
+                encrypted = true,
+                AaControlId.PING_REQUEST,
+                AaMessages.ping(System.nanoTime()),
+            )
+        },
+        onSilent = { silent -> stop("Head unit silent for $silent ms") },
+    )
 
-    private var discovery: AaServiceDiscovery? = null
-    private val channels = mutableMapOf<Int, AaHeadUnitChannel>()
-
-    private class MediaChannel(
-        val id: Int,
-        val video: Boolean,
-        val videoConfigs: List<AaVideoConfig> = emptyList(),
-        val audioConfigs: List<AaAudioConfig> = emptyList(),
-        val audioType: Int = 0,
-    ) {
-        var maxUnacked = 1
-        var unacked = 0
-        var started = false
-        var focused = false
-        var sessionId = 0
-        var configurationIndices: List<Int> = emptyList()
-        var chosenIndex = 0
-        var startScheduled = false
-    }
-
-    private val mediaLock = Any()
-    private val sendLock = Any()
-    private val mediaChannels = mutableMapOf<Int, MediaChannel>()
-    private var videoChannel: MediaChannel? = null
-    private val videoQueue = ArrayDeque<CarVideoFrame>()
-    private var codecConfig: ByteArray? = null
-    @Volatile
-    private var audioStreamLogged = false
-
-    private var sensorChannelId = -1
-    private var inputChannelId = -1
-    private val sensorLock = Any()
-    private val sensorQueue = ArrayDeque<Int>()
-    private var sensorPending: Int? = null
-    private val startedSensors = mutableSetOf<Int>()
-    private val openedChannels = mutableSetOf<Int>()
-    private var channelsToOpen = 0
+    private val messages = AaMessageHandler(this)
 
     /** Touch geometry advertised by the head unit, in its own pixels. */
-    @Volatile
-    var headUnitTouchWidth: Int = 0
-        private set
+    val headUnitTouchWidth: Int get() = channelTable.headUnitTouchWidth
 
-    @Volatile
-    var headUnitTouchHeight: Int = 0
-        private set
+    val headUnitTouchHeight: Int get() = channelTable.headUnitTouchHeight
 
     /** The video config chosen for the projection stream. */
-    @Volatile
-    var selectedVideoConfig: AaVideoConfig? = null
-        private set
+    val selectedVideoConfig: AaVideoConfig? get() = channelTable.selectedVideoConfig
 
-    private val isStopped: Boolean get() = synchronized(lifecycleLock) { stopped }
+    internal val isStopped: Boolean get() = synchronized(lifecycleLock) { stopped }
 
     /** Publishes a state only while the session is still live. */
-    private fun updateRunningState(newState: CarSessionState): Boolean = synchronized(lifecycleLock) {
+    internal fun updateRunningState(newState: CarSessionState): Boolean = synchronized(lifecycleLock) {
         if (stopped) {
             false
         } else {
@@ -197,19 +181,24 @@ class AaSession(
     }
 
     /** Ends the session with a failure state and keeps the cause for the log. */
-    private fun fail(reason: String, cause: Throwable? = null) {
+    private fun fail(reason: String, cause: Throwable? = null, retryable: Boolean = false) {
         val changed = synchronized(lifecycleLock) {
             if (stopped) {
                 false
             } else {
                 stopped = true
                 lastFailure = cause ?: AaProtocolException(reason)
+                retryableFailure = retryable
                 _state.value = CarSessionState.Failed(reason)
                 true
             }
         }
         if (changed) log(CarLogLevel.Error, "Session failed: $reason")
         closeResources()
+    }
+
+    private fun fail(failure: AaLinkFailure) {
+        fail(failure.reason, retryable = failure.retryable)
     }
 
     /** Closes the link/TLS once, from any thread, without holding [sendLock]. */
@@ -224,24 +213,29 @@ class AaSession(
         }
         runCatching { currentLink?.close() }
         runCatching { currentTls?.close() }
-        stopWatchdog()
-    }
-
-    private fun stopWatchdog() {
-        val thread = synchronized(resourceLock) {
-            val current = watchdog
-            watchdog = null
-            current
-        }
-        thread?.interrupt()
+        watchdog.stop()
     }
 
     /** Fails the session if [stillValid] holds after [delayMs], for silent refusals. */
-    private fun scheduleFailure(delayMs: Long, reason: String, stillValid: () -> Boolean) {
+    internal fun scheduleFailure(
+        delayMs: Long,
+        reason: String,
+        retryable: Boolean = false,
+        stillValid: () -> Boolean,
+    ) {
         val scope = sessionScope ?: return
         scope.launch {
             delay(delayMs)
-            if (!stopped && stillValid()) fail(reason)
+            if (!stopped && stillValid()) fail(reason, retryable = retryable)
+        }
+    }
+
+    /** Runs [block] on the session scope after [delayMs] (channel/sensor timers). */
+    internal fun launchDelayed(delayMs: Long, block: () -> Unit) {
+        val scope = sessionScope ?: return
+        scope.launch {
+            delay(delayMs)
+            block()
         }
     }
 
@@ -249,78 +243,26 @@ class AaSession(
 
     /** Queues an H.264 access unit produced by the video encoder. */
     fun offerVideoFrame(timestampMicros: Long, h264: ByteArray) {
-        if (h264.isEmpty()) return
-        synchronized(mediaLock) {
-            if (videoQueue.size >= 12) videoQueue.removeFirst()
-            videoQueue.addLast(CarVideoFrame(timestampMicros, h264))
-        }
-        pumpVideo()
+        videoPump.offer(timestampMicros, h264)
     }
 
     /** SPS/PPS, sent as the video channel's CODEC_CONFIG message. */
     fun sendVideoCodecConfig(data: ByteArray) {
-        if (data.isEmpty()) return
-        val channel: Int
-        synchronized(mediaLock) {
-            codecConfig = data
-            val media = videoChannel ?: return
-            if (!media.started) return
-            channel = media.id
-        }
-        send(channel, AaMessageType.SPECIFIC, encrypted = true, AaMediaId.CODEC_CONFIG, data)
+        videoPump.updateCodecConfig(data)
     }
 
-    fun sendMediaAudio(pcm: ByteArray) = sendMediaAudioPcm(pcm, pcm.size)
+    fun sendMediaAudio(pcm: ByteArray) = audioSender.sendMediaAudio(pcm)
 
     /** Sends a captured PCM chunk on the car's media-audio channel. */
     fun sendMediaAudioPcm(pcm: ByteArray, length: Int) {
-        if (length <= 0) return
-        val channel = audioChannel(AaEnums.AUDIO_MEDIA) ?: return
-        sendAudioData(channel, pcm, length)
-    }
-
-    fun sendSystemAudio(pcm: ByteArray) {
-        val channel = audioChannel(AaEnums.AUDIO_SYSTEM) ?: return
-        sendAudioData(channel, pcm, pcm.size)
+        audioSender.sendMediaAudioPcm(pcm, length)
     }
 
     /**
-     * Android Auto audio DATA: 2-byte message id, 8-byte big-endian timestamp
-     * (microseconds) and 16-bit PCM. Paced by the head unit's ACK window.
+     * Sends a 48 kHz mono short sound (connection chime) using whichever audio
+     * stream the head unit offers, converting to that stream's PCM format.
      */
-    private fun sendAudioData(channelId: Int, pcm: ByteArray, length: Int) {
-        val media = synchronized(mediaLock) { mediaChannels[channelId] } ?: return
-        var firstChunk = false
-        synchronized(mediaLock) {
-            if (!media.started) return
-            if (media.unacked >= media.maxUnacked + 4) return
-            media.unacked++
-            if (!audioStreamLogged) {
-                audioStreamLogged = true
-                firstChunk = true
-            }
-        }
-        if (firstChunk) {
-            val config = media.audioConfigs.getOrNull(media.chosenIndex)
-            log(
-                CarLogLevel.Info,
-                "Sending audio PCM on channel $channelId" +
-                    (config?.let { " (${it.sampleRate} Hz, ${it.channelCount} ch, ${it.bitDepth}-bit)" } ?: ""),
-            )
-        }
-        val timestamp = System.nanoTime() / 1_000L
-        val body = ByteArray(8 + length)
-        for (i in 0 until 8) {
-            body[i] = ((timestamp ushr ((7 - i) * 8)) and 0xFF).toByte()
-        }
-        pcm.copyInto(body, 8, 0, length)
-        send(channelId, AaMessageType.SPECIFIC, encrypted = true, AaMediaId.DATA, body)
-    }
-
-    private fun audioChannel(audioType: Int): Int? =
-        channels.values.firstOrNull {
-            it.avChannel?.audioType == audioType && it.avChannel.videoConfigs.isEmpty()
-        }?.channelId
+    fun sendSystemAudio(pcm: ByteArray): Boolean = audioSender.sendSystemAudio(pcm)
 
     // Car sensors are requested by the phone; the car streams SensorBatch
     // updates to us. The phone does not send GPS/night/driving events, so
@@ -352,6 +294,25 @@ class AaSession(
         )
     }
 
+    // -- collaborators' views ------------------------------------------------
+
+    internal fun deliverInput(event: AaInputEvent) {
+        onInput(event)
+    }
+
+    internal fun deliverCarAudio(pcm: ByteArray) {
+        onCarAudio(pcm)
+    }
+
+    internal fun triggerVideoRefresh() {
+        onVideoRefresh()
+    }
+
+    internal fun getOrCreateTls(): AaTls =
+        tls ?: AaTls.server(keyManager).also { tls = it }
+
+    internal fun tlsHandshakeComplete(): Boolean = tls?.handshakeComplete == true
+
     // -- main loop ----------------------------------------------------------
 
     private fun runLoop() {
@@ -374,21 +335,44 @@ class AaSession(
                 return
             }
             log(CarLogLevel.Info, "Connected to $targetLabel")
+            // Each link starts from scratch: no partial messages or TLS state
+            // from an earlier accessory may leak into this handshake.
+            assembler.reset()
+            handshakePolicy.reset()
+            synchronized(resourceLock) { tls = null }
             if (!updateRunningState(CarSessionState.Handshaking("Waiting for the head unit"))) return
+            scheduleFailure(
+                handshakePolicy.timeoutMs,
+                AaLinkFailure.PreHandshakeTimeout.reason,
+                retryable = AaLinkFailure.PreHandshakeTimeout.retryable,
+            ) { handshakePolicy.preHandshakeTimedOut() }
 
             while (!isStopped) {
                 val frame = opened.readFrame() ?: break
-                lastInboundMs = System.currentTimeMillis()
-                val payload = when (frame.header.encryption) {
-                    AaEncryption.PLAIN -> frame.payload
-                    AaEncryption.ENCRYPTED -> {
-                        val secure = tls
-                            ?: throw AaProtocolException("Encrypted frame before the TLS handshake")
-                        secure.decrypt(frame.payload)
+                watchdog.markInbound()
+                val secure = tls
+                if (frame.header.encryption == AaEncryption.ENCRYPTED && secure == null) {
+                    // Leftovers from an earlier accessory session can arrive
+                    // before this head unit's handshake.
+                    when (handshakePolicy.onEncryptedBeforeTls()) {
+                        PreTlsEncryptedFrame.Skip -> {
+                            if (handshakePolicy.staleEncryptedFrames == 1) {
+                                log(CarLogLevel.Warn, "Ignoring encrypted frame received before the TLS handshake")
+                            }
+                            continue
+                        }
+                        PreTlsEncryptedFrame.Fail -> {
+                            fail(AaLinkFailure.StaleEncryptedFrame)
+                            return
+                        }
                     }
                 }
+                val payload = when (frame.header.encryption) {
+                    AaEncryption.PLAIN -> frame.payload
+                    AaEncryption.ENCRYPTED -> secure!!.decrypt(frame.payload)
+                }
                 val message = assembler.append(frame.header, payload) ?: continue
-                handleMessage(message)
+                messages.handleMessage(message)
             }
             val closedByPeer = synchronized(lifecycleLock) {
                 if (stopped) {
@@ -422,653 +406,31 @@ class AaSession(
         else -> e.message ?: e::class.simpleName ?: "Unknown error"
     }
 
-    private fun handleMessage(message: AssembledMessage) {
-        if (isStopped) return
-        if (message.payload.size < 2) {
-            log(CarLogLevel.Warn, "Ignoring a ${message.payload.size} byte message")
-            return
-        }
-        val id = message.messageId()
-        val body = message.body()
-        val inputReport = id == AaInputId.INPUT_REPORT &&
-            (channels[message.channelId]?.inputChannel != null || message.channelId == inputChannelId)
-        if (id != AaMediaId.DATA && id != AaMediaId.ACK && !inputReport) {
-            log(
-                CarLogLevel.Info,
-                "rx ch=${message.channelId} id=0x${id.toString(16).padStart(4, '0')} len=${body.size}" +
-                    if (message.messageType == AaMessageType.CONTROL) " ctl" else "",
-            )
-        }
-        if (message.channelId == AaChannel.CONTROL) {
-            handleControl(id, body)
-        } else {
-            handleChannel(message.channelId, id, body)
-        }
-    }
-
-    private fun handleControl(id: Int, body: ByteArray) {
-        when (id) {
-            AaControlId.VERSION_REQUEST -> {
-                val (major, minor) = AaMessages.parseVersionRequest(body)
-                val (replyMajor, replyMinor) = AaMessages.versionReply(major, minor)
-                log(CarLogLevel.Info, "Head unit protocol $major.$minor, answering $replyMajor.$replyMinor")
-                send(
-                    AaChannel.CONTROL,
-                    AaMessageType.SPECIFIC,
-                    encrypted = false,
-                    AaControlId.VERSION_RESPONSE,
-                    AaMessages.versionResponse(replyMajor, replyMinor),
-                )
-                scheduleFailure(
-                    15_000,
-                    "TLS handshake did not complete (head unit rejected our certificate?)",
-                ) { tls?.handshakeComplete != true }
-            }
-
-            AaControlId.SSL_HANDSHAKE -> {
-                val secure = tls ?: AaTls.server(keyManager).also { tls = it }
-                val reply = secure.handshakeStep(body)
-                log(CarLogLevel.Info, "TLS rx ${body.size} B -> tx ${reply.size} B (done=${secure.handshakeComplete})")
-                if (reply.isNotEmpty()) {
-                    send(AaChannel.CONTROL, AaMessageType.SPECIFIC, encrypted = false, AaControlId.SSL_HANDSHAKE, reply)
-                }
-                if (secure.handshakeComplete) {
-                    log(
-                        CarLogLevel.Info,
-                        "TLS up: ${secure.protocol} ${secure.cipherSuite}; head unit cert: " +
-                            (secure.peerCertificate ?: "none"),
-                    )
-                    log(
-                        CarLogLevel.Info,
-                        "Head unit certificate SHA-256: ${secure.peerCertificateFingerprint ?: "none"}",
-                    )
-                    updateRunningState(CarSessionState.Handshaking("TLS established, authenticating"))
-                    scheduleFailure(
-                        10_000,
-                        "No AUTH_COMPLETE after TLS (head unit may have rejected the certificate)",
-                    ) { _state.value is CarSessionState.Handshaking }
-                }
-            }
-
-            AaControlId.AUTH_COMPLETE -> {
-                val status = AaMessages.parseAuthResponse(body)
-                log(CarLogLevel.Info, "AUTH_COMPLETE status=$status")
-                if (status != 0) {
-                    throw AaProtocolException(authFailure(status))
-                }
-                check(tls?.handshakeComplete == true) { "Auth complete before the TLS handshake" }
-                log(CarLogLevel.Info, "Authenticated")
-                updateRunningState(CarSessionState.Discovering)
-                send(
-                    AaChannel.CONTROL,
-                    AaMessageType.SPECIFIC,
-                    encrypted = true,
-                    AaControlId.SERVICE_DISCOVERY_REQUEST,
-                    AaMessages.serviceDiscoveryRequest(phoneName, "Light Car"),
-                )
-                scheduleFailure(10_000, "No service discovery response from the head unit") {
-                    _state.value is CarSessionState.Discovering
-                }
-            }
-
-            AaControlId.SERVICE_DISCOVERY_RESPONSE -> {
-                val serviceDiscovery = AaMessages.parseServiceDiscoveryResponse(body)
-                discovery = serviceDiscovery
-                pingIntervalMs = serviceDiscovery.pingIntervalMs.toLong().coerceIn(250, 5_000)
-                if (serviceDiscovery.pingTimeoutMs > 0) {
-                    deadAfterMs = maxOf(serviceDiscovery.pingTimeoutMs.toLong() * 3, 20_000)
-                }
-                log(
-                    CarLogLevel.Info,
-                    "Head unit: ${serviceDiscovery.headUnitManufacturer} ${serviceDiscovery.headUnitModel}" +
-                        " [${serviceDiscovery.displayName}] (${serviceDiscovery.channels.size} channels)",
-                )
-                log(
-                    CarLogLevel.Info,
-                    "Services: " + serviceDiscovery.channels.joinToString { channel ->
-                        "#${channel.channelId} " + when {
-                            channel.avChannel?.videoConfigs?.isNotEmpty() == true -> "video"
-                            channel.avChannel != null -> "audio:${channel.avChannel.audioType}"
-                            channel.avInputChannel != null -> "mic"
-                            channel.inputChannel != null -> "input"
-                            channel.sensorTypes.isNotEmpty() -> "sensors"
-                            else -> "other"
-                        }
-                    },
-                )
-                log(
-                    CarLogLevel.Info,
-                    "Ping interval ${serviceDiscovery.pingIntervalMs} ms, timeout ${serviceDiscovery.pingTimeoutMs} ms",
-                )
-                serviceDiscovery.channels.firstOrNull { it.inputChannel != null }?.inputChannel?.let { input ->
-                    log(
-                        CarLogLevel.Info,
-                        "Input touchscreen ${input.touchScreenWidth}x${input.touchScreenHeight}, " +
-                            "${input.supportedKeycodes.size} keys",
-                    )
-                }
-                openChannels(serviceDiscovery)
-                startWatchdog()
-            }
-
-            AaControlId.PING_REQUEST -> {
-                pingEvidence = true
-                val timestamp = AaMessages.parsePing(body)
-                // Everything after authentication is encrypted; AARE always
-                // sends control replies through its encrypting send path.
-                send(
-                    AaChannel.CONTROL,
-                    AaMessageType.SPECIFIC,
-                    encrypted = tls?.handshakeComplete == true,
-                    AaControlId.PING_RESPONSE,
-                    AaMessages.ping(timestamp),
-                )
-            }
-
-            AaControlId.PING_RESPONSE -> {
-                pingEvidence = true
-                pingsInFlight = (pingsInFlight - 1).coerceAtLeast(0)
-            }
-
-            AaControlId.SHUTDOWN_REQUEST -> {
-                val reason = AaMessages.parseShutdownRequest(body)
-                log(CarLogLevel.Info, "Head unit requested shutdown (reason $reason)")
-                send(AaChannel.CONTROL, AaMessageType.SPECIFIC, encrypted = true, AaControlId.SHUTDOWN_RESPONSE, AaMessages.shutdownResponse())
-                stop("Head unit shut the session down")
-            }
-
-            AaControlId.AUDIO_FOCUS_REQUEST -> {
-                val type = AaMessages.parseAudioFocusRequest(body)
-                val response = if (type == AaEnums.AUDIO_FOCUS_RELEASE) {
-                    AaEnums.AUDIO_STATE_LOSS
-                } else {
-                    AaEnums.AUDIO_STATE_GAIN
-                }
-                send(
-                    AaChannel.CONTROL,
-                    AaMessageType.SPECIFIC,
-                    encrypted = true,
-                    AaControlId.AUDIO_FOCUS_RESPONSE,
-                    AaMessages.audioFocusNotification(response),
-                )
-            }
-
-            AaControlId.AUDIO_FOCUS_RESPONSE -> {
-                log(CarLogLevel.Info, "Audio focus state ${AaMessages.parseAudioFocusNotification(body)}")
-            }
-
-            AaControlId.NAVIGATION_FOCUS_REQUEST -> {
-                send(
-                    AaChannel.CONTROL,
-                    AaMessageType.SPECIFIC,
-                    encrypted = true,
-                    AaControlId.NAVIGATION_FOCUS_RESPONSE,
-                    AaMessages.navigationFocusResponse(2),
-                )
-            }
-
-            AaControlId.NAVIGATION_FOCUS_RESPONSE -> Unit
-
-            AaControlId.VOICE_SESSION_REQUEST -> {
-                log(CarLogLevel.Warn, "Voice session request is not supported yet")
-            }
-
-            else -> log(CarLogLevel.Warn, "Unhandled control message 0x${id.toString(16)}")
-        }
-    }
-
-    private fun authFailure(status: Int): String = when (status) {
-        AaEnums.STATUS_AUTHENTICATION_FAILURE -> "Head unit rejected the phone certificate"
-        AaEnums.STATUS_CERT_NOT_YET_VALID -> "Phone certificate is not valid yet"
-        AaEnums.STATUS_CERT_EXPIRED -> "Phone certificate has expired"
-        else -> "Head unit rejected authentication (status $status)"
-    }
-
-    private fun handleChannel(channelId: Int, id: Int, body: ByteArray) {
-        if (id == AaControlId.CHANNEL_OPEN_RESPONSE) {
-            onChannelOpenResponse(channelId, body)
-            return
-        }
-        val descriptor = channels[channelId]
-        when {
-            descriptor?.inputChannel != null || channelId == inputChannelId ->
-                handleInputChannel(channelId, id, body)
-
-            descriptor?.sensorTypes?.isNotEmpty() == true || channelId == sensorChannelId ->
-                handleSensorChannel(channelId, id, body)
-
-            else -> handleMediaChannel(channelId, id, body)
-        }
-    }
-
-    private fun handleInputChannel(channelId: Int, id: Int, body: ByteArray) {
-        when (id) {
-            // All these message ids are shared across channel types (0x8001 is
-            // also media START and sensor REQUEST), so route by channel first.
-            AaInputId.INPUT_REPORT -> {
-                val event = AaMessages.parseInputEvent(body)
-                val location = event.touchLocations.firstOrNull()
-                if (event.touchAction == AaEnums.TOUCH_PRESS || event.touchAction == AaEnums.TOUCH_RELEASE) {
-                    val kind = if (event.touchAction == AaEnums.TOUCH_PRESS) "down" else "up"
-                    log(
-                        CarLogLevel.Info,
-                        "Touch $kind x=${location?.x} y=${location?.y} " +
-                            "(panel ${headUnitTouchWidth}x${headUnitTouchHeight})",
-                    )
-                } else if (event.buttonScanCode != null) {
-                    log(CarLogLevel.Info, "Key ${event.buttonScanCode} pressed=${event.buttonPressed}")
-                }
-                onInput(event)
-            }
-            AaInputId.KEY_BINDING_RESPONSE -> Unit
-            else -> log(CarLogLevel.Warn, "Unhandled input channel $channelId message 0x${id.toString(16)}")
-        }
-    }
-
-    private fun handleSensorChannel(channelId: Int, id: Int, body: ByteArray) {
-        when (id) {
-            AaSensorId.RESPONSE, AaSensorId.ERROR -> sensorAnswered()
-            AaSensorId.BATCH -> Unit
-            else -> log(CarLogLevel.Warn, "Unhandled sensor channel $channelId message 0x${id.toString(16)}")
-        }
-    }
-
-    private fun handleMediaChannel(channelId: Int, id: Int, body: ByteArray) {
-        when (id) {
-            AaMediaId.CONFIG -> onMediaConfig(channelId, body)
-
-            AaMediaId.ACK -> {
-                val ack = AaMessages.parseMediaAck(body)
-                synchronized(mediaLock) {
-                    mediaChannels[channelId]?.let { it.unacked = (it.unacked - ack.count).coerceAtLeast(0) }
-                }
-                pumpVideo()
-            }
-
-            AaMediaId.VIDEO_FOCUS_REQUEST -> {
-                val request = AaMessages.parseVideoFocusRequest(body)
-                val projected = request.focusMode == AaEnums.FOCUS_PROJECTED ||
-                    request.focusMode == AaEnums.FOCUS_PROJECTED_NO_INPUT
-                val reply = if (projected) request.focusMode else AaEnums.FOCUS_NATIVE
-                log(CarLogLevel.Info, "Video focus request -> ${if (projected) "projected" else "native"}")
-                send(
-                    channelId,
-                    AaMessageType.SPECIFIC,
-                    encrypted = true,
-                    AaMediaId.VIDEO_FOCUS_NOTIFICATION,
-                    AaMessages.videoFocusNotification(reply),
-                )
-                synchronized(mediaLock) {
-                    mediaChannels[channelId]?.focused = projected
-                }
-                pumpVideo()
-            }
-
-            AaMediaId.VIDEO_FOCUS_NOTIFICATION -> {
-                val focus = AaMessages.parseVideoFocusNotification(body)
-                val projected = focus == AaEnums.FOCUS_PROJECTED || focus == AaEnums.FOCUS_PROJECTED_NO_INPUT
-                synchronized(mediaLock) {
-                    mediaChannels[channelId]?.focused = projected
-                }
-                log(CarLogLevel.Info, "Video focus: ${if (projected) "projected" else "native ($focus)"}")
-                pumpVideo()
-            }
-
-            AaMediaId.START -> {
-                // Older head units send START as an indication after setup.
-                log(CarLogLevel.Info, "Head unit sent START on channel $channelId (legacy flow)")
-                synchronized(mediaLock) {
-                    mediaChannels[channelId]?.let {
-                        it.started = true
-                        it.focused = true
-                    }
-                }
-                if (channelId == videoChannel?.id) {
-                    updateRunningState(CarSessionState.Projecting(0, headUnitLabel()))
-                }
-                pumpVideo()
-            }
-
-            AaMediaId.STOP -> {
-                synchronized(mediaLock) {
-                    mediaChannels[channelId]?.started = false
-                }
-                log(CarLogLevel.Warn, "Channel $channelId stopped")
-            }
-
-            AaMediaId.DATA -> {
-                if (body.size > 8) onCarAudio(body.copyOfRange(8, body.size))
-            }
-
-            else -> log(CarLogLevel.Warn, "Unhandled media channel $channelId message 0x${id.toString(16)}")
-        }
-    }
-
-    private fun onChannelOpenResponse(channelId: Int, body: ByteArray) {
-        val status = AaMessages.parseChannelOpenResponse(body)
-        if (status != AaEnums.STATUS_SUCCESS) {
-            val name = when (status) {
-                -4 -> "INVALID_SERVICE"
-                -5 -> "INVALID_CHANNEL"
-                -6 -> "INVALID_PRIORITY"
-                else -> "status $status"
-            }
-            log(CarLogLevel.Warn, "Channel $channelId open failed ($name)")
-            return
-        }
-        openedChannels += channelId
-        updateRunningState(CarSessionState.ConnectingChannels(openedChannels.size, channelsToOpen))
-        log(CarLogLevel.Info, "Channel $channelId open")
-
-        val media = synchronized(mediaLock) { mediaChannels[channelId] }
-        if (media != null) {
-            send(
-                channelId,
-                AaMessageType.SPECIFIC,
-                encrypted = true,
-                AaMediaId.SETUP,
-                AaMessages.mediaSetup(if (media.video) AaEnums.CODEC_VIDEO_H264_BP else AaEnums.CODEC_AUDIO_PCM),
-            )
-        }
-        if (channelId == inputChannelId) {
-            val keycodes = channels[channelId]?.inputChannel?.supportedKeycodes.orEmpty()
-            send(
-                channelId,
-                AaMessageType.SPECIFIC,
-                encrypted = true,
-                AaInputId.KEY_BINDING_REQUEST,
-                AaMessages.keyBindingRequest(keycodes),
-            )
-        }
-        // Car sensor requests are intentionally not sent: the VW MIB3 answers
-        // them with UNEXPECTED_MESSAGE (0xff), and Light Car does not consume
-        // sensor batches yet.
-    }
-
-    private fun startSensorRequests() {
-        val offered = channels[sensorChannelId]?.sensorTypes.orEmpty()
-        val preferred = listOf(
-            AaEnums.SENSOR_DRIVING_STATUS,
-            AaEnums.SENSOR_NIGHT_DATA,
-            AaEnums.SENSOR_LOCATION,
-        )
-        val ordered = (preferred.filter { it in offered } + offered.filter { it !in preferred }).distinct()
-        synchronized(sensorLock) {
-            sensorQueue.clear()
-            sensorQueue.addAll(ordered)
-            sensorPending = null
-        }
-        requestNextSensor()
-    }
-
-    private fun sensorAnswered() {
-        synchronized(sensorLock) { sensorPending = null }
-        requestNextSensor()
-    }
-
-    private fun requestNextSensor() {
-        if (stopped) return
-        var type = -1
-        synchronized(sensorLock) {
-            if (sensorPending != null) return
-            val next = sensorQueue.removeFirstOrNull() ?: return
-            sensorPending = next
-            startedSensors += next
-            type = next
-        }
-        send(
-            sensorChannelId,
-            AaMessageType.SPECIFIC,
-            encrypted = true,
-            AaSensorId.REQUEST,
-            AaMessages.sensorRequest(type, 0L),
-        )
-        sessionScope?.launch {
-            delay(2_000)
-            val timedOut = synchronized(sensorLock) {
-                if (sensorPending == type) {
-                    sensorPending = null
-                    true
-                } else {
-                    false
-                }
-            }
-            if (timedOut) requestNextSensor()
-        }
-    }
-
-    private fun onMediaConfig(channelId: Int, body: ByteArray) {
-        val media = synchronized(mediaLock) { mediaChannels[channelId] } ?: return
-        val config = AaMessages.parseMediaConfig(body)
-        val chosen = if (media.video) {
-            AaMessages.chooseVideoIndex(media.videoConfigs, config.configurationIndices)
-        } else {
-            AaMessages.chooseAudioIndex(media.audioType, media.audioConfigs, config.configurationIndices)
-        }
-        synchronized(mediaLock) {
-            media.maxUnacked = config.maxUnacked
-            media.configurationIndices = config.configurationIndices
-            media.chosenIndex = chosen
-        }
-        val selection = if (media.video) {
-            val video = media.videoConfigs.getOrNull(chosen)
-            selectedVideoConfig = video
-            if (video != null) {
-                val layout = ProjectionLayout.of(video)
-                " -> config $chosen ${video.width}x${video.height} visible " +
-                    "${layout.visibleWidth}x${layout.visibleHeight}${layout.describe()}" +
-                    " dpi=${video.dpi}"
-            } else {
-                " -> config $chosen (head unit offered no video configuration)"
-            }
-        } else {
-            val audio = media.audioConfigs.getOrNull(chosen)
-            if (audio != null) {
-                " -> config $chosen ${audio.sampleRate} Hz ${audio.channelCount} ch ${audio.bitDepth}-bit"
-            } else {
-                " -> config $chosen"
-            }
-        }
-        log(
-            CarLogLevel.Info,
-            "Channel $channelId config: status=${config.status} maxUnacked=${config.maxUnacked} " +
-                "indices=${config.configurationIndices}$selection",
-        )
-        if (config.status == AaEnums.CONFIG_READY || config.status == 0) {
-            startMedia(media)
-        } else {
-            scheduleStart(media)
-        }
-    }
-
-    /** A WAIT config starts anyway after a grace period, like AARE. */
-    private fun scheduleStart(media: MediaChannel) {
-        synchronized(mediaLock) {
-            if (media.startScheduled || media.started) return
-            media.startScheduled = true
-        }
-        sessionScope?.launch {
-            delay(2_000)
-            startMedia(media)
-        }
-    }
-
-    private fun startMedia(media: MediaChannel) {
-        if (stopped) return
-        val index: Int
-        val isVideo: Boolean
-        synchronized(mediaLock) {
-            if (media.started) return
-            media.started = true
-            index = media.chosenIndex
-            media.sessionId = 0
-            isVideo = media.video
-            if (isVideo) media.focused = true // optimistic until the car answers
-        }
-        send(media.id, AaMessageType.SPECIFIC, encrypted = true, AaMediaId.START, AaMessages.mediaStart(0, index))
-        log(CarLogLevel.Info, "Started ${if (isVideo) "video" else "audio"} stream on channel ${media.id} (config $index)")
-
-        if (isVideo) {
-            send(
-                media.id,
-                AaMessageType.SPECIFIC,
-                encrypted = true,
-                AaMediaId.VIDEO_FOCUS_REQUEST,
-                AaMessages.videoFocusRequest(AaEnums.FOCUS_PROJECTED),
-            )
-            synchronized(mediaLock) { codecConfig }?.let { config ->
-                send(media.id, AaMessageType.SPECIFIC, encrypted = true, AaMediaId.CODEC_CONFIG, config)
-            }
-            updateRunningState(CarSessionState.Projecting(0, headUnitLabel()))
-            requestAudioFocus()
-            pumpVideo()
-        }
-    }
-
-    private fun pumpVideo() {
-        synchronized(mediaLock) {
-            val media = videoChannel ?: return
-            if (!media.started || !media.focused) return
-            if (link == null) return
-            while (media.unacked < media.maxUnacked && videoQueue.isNotEmpty()) {
-                val frame = videoQueue.removeFirst()
-                val timestamp = ByteArray(8)
-                for (i in 0 until 8) {
-                    timestamp[i] = ((frame.timestampMicros ushr ((7 - i) * 8)) and 0xFF).toByte()
-                }
-                send(
-                    media.id,
-                    AaMessageType.SPECIFIC,
-                    encrypted = true,
-                    AaMediaId.DATA,
-                    timestamp + frame.h264,
-                )
-                media.unacked++
-            }
-        }
-    }
-
-    private fun openChannels(serviceDiscovery: AaServiceDiscovery) {
-        serviceDiscovery.channels.forEach { channels[it.channelId] = it }
-        val toOpen = mutableListOf<Int>()
-
-        serviceDiscovery.channels.forEach { channel ->
-            val av = channel.avChannel
-            when {
-                av != null && av.videoConfigs.isNotEmpty() && videoChannel == null -> {
-                    videoChannel = MediaChannel(channel.channelId, video = true, videoConfigs = av.videoConfigs)
-                    synchronized(mediaLock) { mediaChannels[channel.channelId] = videoChannel!! }
-                    // The concrete resolution is selected when the head unit's
-                    // media CONFIG names its preferred video configuration indices.
-                    selectedVideoConfig = null
-                    toOpen += channel.channelId
-                }
-
-                av != null && av.videoConfigs.isEmpty() && av.codecType == AaEnums.CODEC_AUDIO_PCM -> {
-                    synchronized(mediaLock) {
-                        mediaChannels[channel.channelId] = MediaChannel(
-                            id = channel.channelId,
-                            video = false,
-                            audioConfigs = av.audioConfigs,
-                            audioType = av.audioType,
-                        )
-                    }
-                    toOpen += channel.channelId
-                }
-
-                channel.inputChannel != null && inputChannelId < 0 -> {
-                    inputChannelId = channel.channelId
-                    headUnitTouchWidth = channel.inputChannel.touchScreenWidth
-                    headUnitTouchHeight = channel.inputChannel.touchScreenHeight
-                    toOpen += channel.channelId
-                }
-
-                channel.sensorTypes.isNotEmpty() && sensorChannelId < 0 -> {
-                    sensorChannelId = channel.channelId
-                    toOpen += channel.channelId
-                }
-            }
-        }
-
-        channelsToOpen = toOpen.size
-        if (toOpen.isEmpty()) {
-            updateRunningState(CarSessionState.Connected("No supported channels on this head unit"))
-            log(CarLogLevel.Warn, "The head unit did not advertise media, input or sensor channels")
-            return
-        }
-
-        updateRunningState(CarSessionState.ConnectingChannels(0, toOpen.size))
-        toOpen.forEach { channelId ->
-            send(
-                channelId,
-                AaMessageType.CONTROL,
-                encrypted = true,
-                AaControlId.CHANNEL_OPEN_REQUEST,
-                AaMessages.channelOpenRequest(channelId, 0),
-            )
-        }
-    }
-
-    private fun headUnitLabel(): String {
-        val d = discovery ?: return "Android Auto"
-        return listOf(d.headUnitManufacturer, d.headUnitModel)
-            .filter { it.isNotBlank() }
-            .joinToString(" ")
-            .ifBlank { d.displayName.ifBlank { "Android Auto" } }
-    }
-
-    // -- keepalive ----------------------------------------------------------
-
-    private fun startWatchdog() {
-        if (isStopped) return
-        lastPingMs = System.currentTimeMillis()
-        val thread = Thread({
-            while (!stopped) {
-                try {
-                    Thread.sleep(250)
-                } catch (_: InterruptedException) {
-                    return@Thread
-                }
-                val now = System.currentTimeMillis()
-                val silent = now - lastInboundMs
-                val silenceLimit = if (pingEvidence) deadAfterMs else 60_000L
-                if (silent > silenceLimit) {
-                    stop("Head unit silent for $silent ms")
-                    return@Thread
-                }
-                // On USB the phone only answers the head unit's pings, as the
-                // phone side of Android Auto does (AARE SessionOptions.sendPings).
-                if (sendPings && now - lastPingMs >= pingIntervalMs && pingsInFlight < 10) {
-                    lastPingMs = now
-                    pingsInFlight++
-                    runCatching {
-                        send(
-                            AaChannel.CONTROL,
-                            AaMessageType.SPECIFIC,
-                            encrypted = true,
-                            AaControlId.PING_REQUEST,
-                            AaMessages.ping(System.nanoTime()),
-                        )
-                    }
-                }
-            }
-        }, "lightcar-ping").apply {
-            isDaemon = true
-        }
-        val alreadyStopped = synchronized(resourceLock) {
-            if (stopped) {
-                true
-            } else {
-                watchdog = thread
-                false
-            }
-        }
-        if (!alreadyStopped) thread.start()
-    }
-
     // -- io -----------------------------------------------------------------
 
-    private fun send(channelId: Int, messageType: AaMessageType, encrypted: Boolean, messageId: Int, body: ByteArray) {
+    internal fun send(
+        channelId: Int,
+        messageType: AaMessageType,
+        encrypted: Boolean,
+        messageId: Int,
+        body: ByteArray,
+        bodyLength: Int = body.size,
+    ) {
+        if (stopped || channelId < 0) return
+        val payload = ByteArray(2 + bodyLength)
+        payload[0] = (messageId ushr 8).toByte()
+        payload[1] = messageId.toByte()
+        body.copyInto(payload, 2, 0, bodyLength)
+        sendPayload(channelId, messageType, encrypted, payload)
+    }
+
+    /** [payload] is a complete AA message: 2-byte message id, then the body. */
+    internal fun sendPayload(
+        channelId: Int,
+        messageType: AaMessageType,
+        encrypted: Boolean,
+        payload: ByteArray,
+    ) {
         if (stopped || channelId < 0) return
         // TLS records and frame writes must stay in one order: multiple
         // threads (reader replies, keepalive, media) can send concurrently.
@@ -1076,11 +438,6 @@ class AaSession(
         synchronized(sendLock) {
             if (stopped) return
             val l = link ?: return
-            val payload = ByteArray(2 + body.size)
-            payload[0] = (messageId ushr 8).toByte()
-            payload[1] = messageId.toByte()
-            body.copyInto(payload, 2)
-
             val secure = tls
             try {
                 val frames = AaFraming.encode(
@@ -1090,10 +447,11 @@ class AaSession(
                     payload = payload,
                     encrypt = if (encrypted) ({ chunk -> secure!!.encrypt(chunk) }) else null,
                 )
-                if (messageId != AaMediaId.DATA && messageId != AaMediaId.ACK) {
+                val messageId = ((payload[0].toInt() and 0xFF) shl 8) or (payload[1].toInt() and 0xFF)
+                if (!isRoutineControl(messageId)) {
                     log(
                         CarLogLevel.Info,
-                        "tx ch=$channelId id=0x${messageId.toString(16).padStart(4, '0')} len=${body.size}" +
+                        "tx ch=$channelId id=0x${messageId.toString(16).padStart(4, '0')} len=${payload.size - 2}" +
                             (if (messageType == AaMessageType.CONTROL) " ctl" else "") +
                             (if (encrypted) " enc" else ""),
                     )
@@ -1112,13 +470,25 @@ class AaSession(
         }
     }
 
-    private fun log(level: CarLogLevel, text: String) {
+    internal fun isRoutineControl(messageId: Int): Boolean =
+        messageId == AaMediaId.DATA ||
+            messageId == AaMediaId.ACK ||
+            messageId == AaControlId.PING_REQUEST ||
+            messageId == AaControlId.PING_RESPONSE
+
+    internal fun log(level: CarLogLevel, text: String) {
         val line = CarLogLine(System.currentTimeMillis(), level, text)
-        _log.update { lines -> (lines + line).takeLast(200) }
+        val snapshot = synchronized(logLock) {
+            logRing.add(line)
+            logRing.snapshot()
+        }
+        _log.value = snapshot
         runCatching { onLogLine(line) }
     }
 
     companion object {
+        private const val LOG_CAPACITY = 200
+
         fun tcp(
             host: String,
             port: Int,
@@ -1128,6 +498,7 @@ class AaSession(
             onLogLine: (CarLogLine) -> Unit = {},
             phoneName: String = "Light Phone 3",
             certificateNote: String = "",
+            onVideoRefresh: () -> Unit = {},
         ): AaSession = AaSession(
             targetLabel = "$host:$port",
             linkFactory = { AaTransport.connect(host, port) },
@@ -1137,6 +508,7 @@ class AaSession(
             onLogLine = onLogLine,
             phoneName = phoneName,
             certificateNote = certificateNote,
+            onVideoRefresh = onVideoRefresh,
         )
 
         fun usb(
@@ -1147,6 +519,7 @@ class AaSession(
             onLogLine: (CarLogLine) -> Unit = {},
             phoneName: String = "Light Phone 3",
             certificateNote: String = "",
+            onVideoRefresh: () -> Unit = {},
         ): AaSession = AaSession(
             targetLabel = "USB",
             linkFactory = { UsbAaLink(connection) },
@@ -1157,7 +530,7 @@ class AaSession(
             phoneName = phoneName,
             certificateNote = certificateNote,
             sendPings = false,
+            onVideoRefresh = onVideoRefresh,
         )
     }
 }
-

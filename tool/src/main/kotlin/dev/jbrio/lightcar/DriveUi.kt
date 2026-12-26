@@ -24,7 +24,7 @@ enum class DriveApp(val title: String, val shortTitle: String) {
 enum class ProjectedAppKind(val label: String) {
     MEDIA("MEDIA"),
     NAVIGATION("NAVIGATION"),
-    OTHER("APP"),
+    OTHER("TOOL"),
 }
 
 data class ProjectedItem(
@@ -42,6 +42,8 @@ data class ProjectedApp(
     val packageName: String,
     val label: String,
     val kind: ProjectedAppKind = ProjectedAppKind.OTHER,
+    /** Optional launcher icon override from the app's `icon` state ("music", "podcast", "audiobook", "map", "app"); blank follows [kind]. */
+    val icon: String = "",
     val ready: Boolean = false,
     val status: String = "",
     val title: String = "",
@@ -60,6 +62,8 @@ data class ProjectedApp(
     val mapImage: ByteArray? = null,
     val mapRevision: Int = 0,
     val mapMime: String = "",
+    /** Structured turn direction for navigation guidance, e.g. "left", "slight_right". */
+    val maneuver: String = "",
     /** Current GPS speed and road speed limit in m/s (limit < 0 when unknown). */
     val speedMps: Float = 0f,
     val speedLimitMps: Float = -1f,
@@ -68,10 +72,16 @@ data class ProjectedApp(
 
     /** Secondary facts drawn as separate lines under the title, without joined separators. */
     val metaLines: List<String>
-        get() = listOf(subtitle, album)
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .distinct()
+        get() {
+            val primary = subtitle.trim()
+            val secondary = album.trim()
+            return when {
+                primary.isEmpty() && secondary.isEmpty() -> emptyList()
+                primary.isEmpty() -> listOf(secondary)
+                secondary.isEmpty() || secondary == primary -> listOf(primary)
+                else -> listOf(primary, secondary)
+            }
+        }
 
     val statusLine: String
         get() = when {
@@ -100,8 +110,7 @@ data class ProjectedApp(
                 val summary = statusLine.ifBlank { kind.label }
                 when {
                     !ready -> summary
-                    title.isNotBlank() && !title.equals(label, ignoreCase = true) &&
-                        !title.equals(label.uppercase(), ignoreCase = true) -> "$summary: $title"
+                    title.isNotBlank() && !title.equals(label, ignoreCase = true) -> "$summary: $title"
                     else -> summary
                 }
             }
@@ -131,7 +140,6 @@ data class DriveUiState(
     val mediaPlaying: Boolean = false,
     val call: String = "No call",
     val carAudioBytes: Long = 0,
-    val logLine: String = "",
     val videoError: String = "",
     val apps: List<ProjectedApp> = emptyList(),
     /** Package name of the app open on the projected screen, or null for the app launcher. */

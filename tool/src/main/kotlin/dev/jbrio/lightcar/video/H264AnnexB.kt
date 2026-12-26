@@ -11,21 +11,33 @@ import java.io.ByteArrayOutputStream
  * config buffer, so they are kept aside and prepended to every IDR frame.
  */
 object H264AnnexB {
-    private val START_CODE = byteArrayOf(0, 0, 0, 1)
-
     fun hasStartCode(data: ByteArray): Boolean =
         data.size >= 3 && data[0] == 0.toByte() && data[1] == 0.toByte() &&
             (data[2] == 1.toByte() || (data.size >= 4 && data[2] == 0.toByte() && data[3] == 1.toByte()))
 
     fun normalize(accessUnit: ByteArray): ByteArray {
         if (accessUnit.isEmpty() || hasStartCode(accessUnit)) return accessUnit
-        val nalUnits = parseLengthPrefixed(accessUnit) ?: return accessUnit
-        val out = ByteArrayOutputStream()
-        nalUnits.forEach { nal ->
-            out.write(START_CODE)
-            out.write(nal)
+        // Replacing each 4-byte length prefix with a 4-byte start code keeps
+        // the total size the same, so a single allocation is enough.
+        val out = ByteArray(accessUnit.size)
+        var position = 0
+        var outPosition = 0
+        while (position + 4 <= accessUnit.size) {
+            val length = ((accessUnit[position].toInt() and 0xFF) shl 24) or
+                ((accessUnit[position + 1].toInt() and 0xFF) shl 16) or
+                ((accessUnit[position + 2].toInt() and 0xFF) shl 8) or
+                (accessUnit[position + 3].toInt() and 0xFF)
+            position += 4
+            if (length <= 0 || position + length > accessUnit.size) return accessUnit
+            out[outPosition] = 0
+            out[outPosition + 1] = 0
+            out[outPosition + 2] = 0
+            out[outPosition + 3] = 1
+            accessUnit.copyInto(out, outPosition + 4, position, position + length)
+            outPosition += 4 + length
+            position += length
         }
-        return out.toByteArray()
+        return if (position == accessUnit.size && outPosition > 0) out else accessUnit
     }
 
     /** Combines csd-0 / csd-1 into one Annex B parameter-set buffer. */
@@ -63,20 +75,4 @@ object H264AnnexB {
         return false
     }
 
-    private fun parseLengthPrefixed(data: ByteArray): List<ByteArray>? {
-        val nals = mutableListOf<ByteArray>()
-        var position = 0
-        while (position + 4 <= data.size) {
-            val length = ((data[position].toInt() and 0xFF) shl 24) or
-                ((data[position + 1].toInt() and 0xFF) shl 16) or
-                ((data[position + 2].toInt() and 0xFF) shl 8) or
-                (data[position + 3].toInt() and 0xFF)
-            position += 4
-            if (length <= 0 || position + length > data.size) return null
-            nals += data.copyOfRange(position, position + length)
-            position += length
-        }
-        if (position != data.size || nals.isEmpty()) return null
-        return nals
-    }
 }

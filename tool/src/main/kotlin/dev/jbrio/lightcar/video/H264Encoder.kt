@@ -7,7 +7,8 @@ import android.media.MediaFormat
 /**
  * H.264 encoder for the Android Auto video channel.
  *
- * The encoder is fed planar I420 frames and forwards Annex B access units.
+ * The encoder is fed ARGB frames and converts them directly into the layout
+ * chosen for MediaCodec, reusing one conversion buffer for the whole stream.
  * SPS/PPS are cached from the encoder and re-attached to every IDR so a head
  * unit that joins late can still decode.
  */
@@ -19,16 +20,27 @@ class H264Encoder(
     /** Called with SPS/PPS in Annex B form, to send as the CODEC_CONFIG message. */
     private val onCodecConfig: (ByteArray) -> Unit = {},
 ) {
+    private enum class InputLayout { I420, NV12 }
+
     private var codec: MediaCodec? = null
     private val bufferInfo = MediaCodec.BufferInfo()
     private var config: ByteArray? = null
     private var colorFormat: Int = MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible
+    private var inputLayout: InputLayout = InputLayout.NV12
+    private var yuvBuffer: ByteArray = ByteArray(0)
+    private var yuvSize: Int = 0
 
     fun start() {
         val mediaCodec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
         try {
             val capabilities = mediaCodec.codecInfo.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC)
             colorFormat = pickColorFormat(capabilities.colorFormats)
+            inputLayout = when (colorFormat) {
+                MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Planar -> InputLayout.I420
+                else -> InputLayout.NV12
+            }
+            yuvSize = YuvConverter.frameSize(width, height)
+            if (yuvBuffer.size < yuvSize) yuvBuffer = ByteArray(yuvSize)
 
             val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
                 setInteger(MediaFormat.KEY_COLOR_FORMAT, colorFormat)
@@ -46,31 +58,35 @@ class H264Encoder(
     }
 
     /**
-     * Encodes one I420 frame. [onAccessUnit] receives the presentation time and
-     * Annex B bytes of every finished access unit.
+     * Encodes one ARGB frame. [onAccessUnit] receives the presentation time and
+     * Annex B bytes of every finished access unit. Returns false when no input
+     * buffer was available and the caller should retry later.
      */
-    fun encode(
-        i420: ByteArray,
+    fun encodeArgb(
+        pixels: IntArray,
         presentationTimeUs: Long,
         onAccessUnit: (Long, ByteArray) -> Unit,
-    ) {
-        val mediaCodec = codec ?: return
+    ): Boolean {
+        val mediaCodec = codec ?: return false
         drain(mediaCodec, onAccessUnit)
 
         val inputIndex = mediaCodec.dequeueInputBuffer(10_000)
-        if (inputIndex >= 0) {
-            val input = mediaCodec.getInputBuffer(inputIndex) ?: return
-            val data = when (colorFormat) {
-                MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar ->
-                    YuvConverter.i420ToNv12(i420, width, height)
-
-                MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Planar -> i420
-                else -> YuvConverter.i420ToNv12(i420, width, height)
-            }
-            input.clear()
-            input.put(data)
-            mediaCodec.queueInputBuffer(inputIndex, 0, data.size, presentationTimeUs, 0)
+        if (inputIndex < 0) return false
+        val input = mediaCodec.getInputBuffer(inputIndex) ?: return false
+        when (inputLayout) {
+            InputLayout.I420 -> YuvConverter.argbToI420(pixels, width, height, yuvBuffer)
+            InputLayout.NV12 -> YuvConverter.argbToNv12(pixels, width, height, yuvBuffer)
         }
+        input.clear()
+        input.put(yuvBuffer, 0, yuvSize)
+        mediaCodec.queueInputBuffer(inputIndex, 0, yuvSize, presentationTimeUs, 0)
+        drain(mediaCodec, onAccessUnit)
+        return true
+    }
+
+    /** Drains delayed encoder output without submitting a new frame. */
+    fun drainOutput(onAccessUnit: (Long, ByteArray) -> Unit) {
+        val mediaCodec = codec ?: return
         drain(mediaCodec, onAccessUnit)
     }
 

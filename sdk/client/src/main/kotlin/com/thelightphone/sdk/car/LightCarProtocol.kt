@@ -49,10 +49,20 @@ object LightCarProtocol {
     const val KEY_ITEM_SUBTITLES = "item_subtitles"
     const val KEY_ACTIVE_ITEM = "active_item"
     const val KEY_SHUFFLE = "shuffle"
+    /** Optional launcher icon override for media apps; absent follows the app kind. */
+    const val KEY_ICON = "icon"
+    const val ICON_MUSIC = "music"
+    const val ICON_PODCAST = "podcast"
+    const val ICON_AUDIOBOOK = "audiobook"
+    const val ICON_MAP = "map"
+    const val ICON_APP = "app"
     const val KEY_ITEM_INDEX = "item_index"
     const val KEY_MAP_IMAGE = "map_image"
     const val KEY_MAP_REVISION = "map_revision"
+    const val KEY_MAP_KNOWN_REVISION = "map_known_revision"
     const val KEY_MAP_MIME = "map_mime"
+    /** Structured turn direction key; clients fall back to title text when absent. */
+    const val KEY_MANEUVER = "maneuver"
     const val KEY_TEXT = "text"
     const val KEY_SPEED_MPS = "speed_mps"
     const val KEY_SPEED_LIMIT_MPS = "speed_limit_mps"
@@ -105,10 +115,14 @@ data class LightCarAppState(
     val itemSubtitles: List<String> = emptyList(),
     val activeItem: Int = -1,
     val shuffle: Boolean = false,
+    /** Optional launcher icon override: "music", "podcast", "audiobook", "map" or "app"; blank follows the app kind. */
+    val icon: String = "",
     /** Latest JPEG map frame projected by the app, if it sends one. */
     val mapImage: ByteArray? = null,
     val mapRevision: Int = 0,
     val mapMime: String = "",
+    /** Structured turn direction for navigation guidance, e.g. "left", "slight_right". */
+    val maneuver: String = "",
     /** Current GPS speed and road speed limit in m/s (limit < 0 when unknown). */
     val speedMps: Float = 0f,
     val speedLimitMps: Float = -1f,

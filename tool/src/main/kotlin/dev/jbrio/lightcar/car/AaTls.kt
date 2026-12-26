@@ -89,7 +89,7 @@ class AaTls private constructor(private val engine: SSLEngine) {
     @Synchronized
     fun encrypt(plain: ByteArray): ByteArray {
         check(handshakeComplete) { "TLS handshake is not complete" }
-        val out = ByteArrayOutputStream()
+        val out = ByteArrayOutputStream(plain.size + AaFraming.TLS_OVERHEAD)
         wrapInto(out, plain)
         return out.toByteArray()
     }

@@ -329,6 +329,14 @@ class DriveUiTest {
     }
 
     @Test
+    fun `meta lines trim away blanks and duplicates`() {
+        val app = ProjectedApp("p", "Tool", subtitle = "  Artist  ", album = " ")
+        assertEquals(listOf("Artist"), app.metaLines)
+        assertEquals(emptyList(), app.copy(subtitle = " ", album = "").metaLines)
+        assertEquals(listOf("Same"), app.copy(subtitle = "Same", album = " Same ").metaLines)
+    }
+
+    @Test
     fun `steering wheel keys map to cards`() {
         assertEquals(DriveApp.Home, DriveInput.appForButton(0x03, true, DriveApp.Phone))
         assertEquals(DriveApp.Navigation, DriveInput.appForButton(0x14, true, DriveApp.Home))

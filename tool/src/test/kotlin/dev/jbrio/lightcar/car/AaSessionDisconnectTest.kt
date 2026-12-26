@@ -133,6 +133,30 @@ class AaSessionDisconnectTest {
     }
 
     @Test
+    fun `rapid connect and disconnect cycles leave no running sessions`() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            repeat(200) { cycle ->
+                val link = ClosingLink()
+                val session = AaSession(
+                    targetLabel = "cycle-$cycle",
+                    linkFactory = { link },
+                    keyManager = keyManager(),
+                )
+                val job = session.start(scope)
+                link.awaitReading()
+                session.stop("cycle $cycle")
+                withTimeout(5_000) { job.join() }
+                assertTrue(link.closed.get())
+                val state = assertIs<CarSessionState.Stopped>(session.state.value)
+                assertEquals("cycle $cycle", state.reason)
+            }
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
     fun `stopping after a failed session keeps the failure state and closes the link`() {
         val closed = AtomicBoolean(false)
         val link = object : AaLink {

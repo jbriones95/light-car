@@ -7,6 +7,7 @@ the short overview and build instructions.
 ## Light Car
 
 - [Easy user guide](USER_GUIDE.md) — plain-language setup and everyday use
+- [Confirmed cars](COMPATIBILITY.md) - cars tested with Light Car
 - [Installing Light Car](INSTALLING.md) — adb, the LightOS Tool Manager and the
   Gradle upload task
 - [Architecture](ARCHITECTURE.md) — how the tool, protocol core and SDK changes

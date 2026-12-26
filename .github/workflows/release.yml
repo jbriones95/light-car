@@ -1,0 +1,102 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag, for example v0.1.1. Must match tool/lighttool.toml."
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+
+      - name: Install Android SDK packages
+        run: |
+          if [ -z "${ANDROID_HOME:-}" ]; then
+            export ANDROID_HOME=/usr/local/lib/android/sdk
+            echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+            echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
+          fi
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$sdkmanager" --licenses >/dev/null 2>&1 || true
+          "$sdkmanager" --install "platforms;android-36" "build-tools;35.0.0" "build-tools;36.0.0" >/dev/null
+
+      - name: Validate version
+        id: meta
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          version="$(sed -n 's/^versionName = "\(.*\)"$/\1/p' tool/lighttool.toml)"
+          version_code="$(sed -n 's/^versionCode = \([0-9][0-9]*\)$/\1/p' tool/lighttool.toml)"
+          if [ -z "$version" ] || [ -z "$version_code" ]; then
+            echo "Could not read versionCode/versionName from tool/lighttool.toml" >&2
+            exit 1
+          fi
+          if [ "$RELEASE_TAG" != "v$version" ]; then
+            echo "Tag $RELEASE_TAG does not match versionName $version in tool/lighttool.toml" >&2
+            exit 1
+          fi
+          {
+            echo "tag=$RELEASE_TAG"
+            echo "version=$version"
+            echo "version_code=$version_code"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Test and build release APK
+        run: |
+          ./gradlew -p plugin test --console=plain
+          ./gradlew :tool:testDebugUnitTest :sdk:client:testDebugUnitTest :tool:lintRelease :tool:assembleRelease --console=plain
+
+      - name: Stage release APK
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          mkdir -p dist
+          cp tool/build/outputs/apk/release/tool-release.apk "dist/light-car-$VERSION.apk"
+          sha256sum "dist/light-car-$VERSION.apk"
+
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          apk="dist/light-car-$VERSION.apk"
+          notes=".github/release-notes/$VERSION.md"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$apk" --clobber
+            if [ -f "$notes" ]; then
+              gh release edit "$TAG" --title "Light Car $VERSION" --notes-file "$notes"
+            fi
+            exit 0
+          fi
+          args=(release create "$TAG" "$apk" --title "Light Car $VERSION")
+          if [ -f "$notes" ]; then
+            args+=(--notes-file "$notes")
+          else
+            args+=(--generate-notes)
+          fi
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            args+=(--target "$GITHUB_SHA")
+          else
+            args+=(--verify-tag)
+          fi
+          gh "${args[@]}"

@@ -57,6 +57,7 @@ class CarAppRegistryTest {
             val idle = CarSessionController.driveUi.value.apps.single()
             assertEquals("Maps", idle.label)
             assertEquals(ProjectedAppKind.NAVIGATION, idle.kind)
+            assertEquals("", idle.icon)
             assertEquals("Ready offline", idle.statusLine)
             assertEquals("Ready offline", idle.launcherDetail)
             assertFalse(idle.playing)
@@ -79,7 +80,7 @@ class CarAppRegistryTest {
                 mapRevision = 4,
                 mapMime = "image/jpeg",
             )
-            advanceTimeBy(600)
+            advanceTimeBy(1_600)
             runCurrent()
 
             val active = CarSessionController.driveUi.value.apps.single()
@@ -119,6 +120,62 @@ class CarAppRegistryTest {
             Dispatchers.resetMain()
         }
         assertTrue(CarSessionController.driveUi.value.apps.isEmpty())
+    }
+
+    @Test
+    fun `a media app can request the podcast launcher icon`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val info = LightCarAppInfo("com.slowpixels.compactcast", "CompactCast", LightCarProtocol.KIND_MEDIA)
+        val connection = FakeConnection(
+            info,
+            LightCarAppState(
+                ready = true,
+                status = "Playing",
+                title = "Episode",
+                playing = true,
+                hasQueue = true,
+                icon = LightCarProtocol.ICON_PODCAST,
+            ),
+        )
+        val host = FakeHost(connection)
+        try {
+            CarAppRegistry.start(host, Dispatchers.Main)
+            runCurrent()
+            val app = CarSessionController.driveUi.value.apps.single()
+            assertEquals(ProjectedAppKind.MEDIA, app.kind)
+            assertEquals(LightCarProtocol.ICON_PODCAST, app.icon)
+        } finally {
+            CarAppRegistry.stop()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun `a media app can request the audiobook launcher icon`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val info = LightCarAppInfo("com.example.books", "Books", LightCarProtocol.KIND_MEDIA)
+        val connection = FakeConnection(
+            info,
+            LightCarAppState(
+                ready = true,
+                status = "Playing",
+                title = "Chapter One",
+                playing = true,
+                hasQueue = true,
+                icon = LightCarProtocol.ICON_AUDIOBOOK,
+            ),
+        )
+        val host = FakeHost(connection)
+        try {
+            CarAppRegistry.start(host, Dispatchers.Main)
+            runCurrent()
+            val app = CarSessionController.driveUi.value.apps.single()
+            assertEquals(ProjectedAppKind.MEDIA, app.kind)
+            assertEquals(LightCarProtocol.ICON_AUDIOBOOK, app.icon)
+        } finally {
+            CarAppRegistry.stop()
+            Dispatchers.resetMain()
+        }
     }
 
     @Test
@@ -252,7 +309,7 @@ class CarAppRegistryTest {
             host.failDiscover = false
             connection.failRequestState = false
             connection.nextState = LightCarAppState(ready = true, status = "Navigating", title = "Turn left", playing = true)
-            advanceTimeBy(700)
+            advanceTimeBy(1_600)
             runCurrent()
             assertTrue(connection.stateRequests > requestsDuringFailure)
             assertEquals("Navigating", CarSessionController.driveUi.value.apps.single().statusLine)
@@ -280,7 +337,7 @@ class CarAppRegistryTest {
             assertFalse(connection.commands.any { it.first == LightCarProtocol.CMD_PROJECT_START })
 
             connection.nextState = LightCarAppState(ready = true, status = "Ready offline", title = "MAPS")
-            advanceTimeBy(600)
+            advanceTimeBy(1_800)
             runCurrent()
             assertTrue(connection.commands.any { it.first == LightCarProtocol.CMD_PROJECT_START })
             assertTrue(connection.mapViewports.isNotEmpty())
@@ -315,7 +372,7 @@ class CarAppRegistryTest {
             assertTrue(CarSessionController.driveUi.value.apps.single().mapImage!!.contentEquals(byteArrayOf(1, 2, 3)))
 
             connection.nextState = LightCarAppState(ready = true, status = "Navigating", title = "Turn left", mapRevision = 0)
-            advanceTimeBy(600)
+            advanceTimeBy(1_600)
             runCurrent()
             assertNull(CarSessionController.driveUi.value.apps.single().mapImage)
 
@@ -328,7 +385,7 @@ class CarAppRegistryTest {
                 mapRevision = 1,
                 mapMime = "image/jpeg",
             )
-            advanceTimeBy(600)
+            advanceTimeBy(1_600)
             runCurrent()
             val frame = CarSessionController.driveUi.value.apps.single().mapImage
             assertTrue(frame != null && frame.contentEquals(byteArrayOf(7, 8, 9)))

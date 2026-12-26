@@ -63,6 +63,21 @@ object LightProjectionAudio {
 
     internal fun captureAllowed(): Boolean = runCatching { captureGuard?.invoke() ?: true }.getOrDefault(false)
 
+    /**
+     * Optional sink for capture diagnostics the host wants in a visible
+     * connection log, such as a failed phone-volume restore or a capture
+     * that could not start. Messages are written for the user, not raw stacks.
+     */
+    @Volatile
+    var diagnostics: ((String) -> Unit)? = null
+
+    internal fun reportWarning(message: String) {
+        Log.w(REPORT_TAG, message)
+        runCatching { diagnostics?.invoke(message) }
+    }
+
+    private const val REPORT_TAG = "LightProjectionAudio"
+
     private val _active = MutableStateFlow(false)
     val active: StateFlow<Boolean> = _active.asStateFlow()
 
@@ -220,7 +235,7 @@ class LightProjectionAudioService : Service() {
             .onFailure { Log.w(TAG, "getMediaProjection failed", it) }
             .getOrNull()
         if (granted == null) {
-            Log.w(TAG, "getMediaProjection returned null; stopping capture service")
+            LightProjectionAudio.reportWarning("Playback capture could not start: MediaProjection unavailable")
             stopSelf()
             return
         }
@@ -262,13 +277,18 @@ class LightProjectionAudioService : Service() {
                 .build()
         }.getOrNull()
         if (audioRecord == null || audioRecord.state != AudioRecord.STATE_INITIALIZED) {
-            Log.w(TAG, "playback capture AudioRecord unavailable (minBuffer=$minBuffer)")
+            LightProjectionAudio.reportWarning("Playback capture unavailable (minBuffer=$minBuffer)")
             audioRecord?.release()
             stopCapture()
             stopSelf()
             return
         }
-        if (runCatching { audioRecord.startRecording() }.onFailure { Log.w(TAG, "AudioRecord start failed", it) }.isFailure) {
+        val startError = runCatching { audioRecord.startRecording() }.exceptionOrNull()
+        if (startError != null) {
+            Log.w(TAG, "AudioRecord start failed", startError)
+            LightProjectionAudio.reportWarning(
+                "Could not start playback capture: ${startError.message ?: startError::class.simpleName}",
+            )
             audioRecord.release()
             stopCapture()
             stopSelf()
@@ -294,8 +314,8 @@ class LightProjectionAudioService : Service() {
                 if (read > 0) {
                     LightProjectionAudio.emit(buffer, read)
                     chunks++
-                    if (chunks <= 2 || chunks % 50 == 0) {
-                        Log.i(TAG, "captured chunk=$chunks bytes=$read rms=${rms(buffer, read)}")
+                    if (chunks <= 2) {
+                        Log.i(TAG, "captured chunk=$chunks bytes=$read")
                     }
                 } else if (read < 0) {
                     Log.w(TAG, "AudioRecord read failed: $read")
@@ -351,7 +371,7 @@ class LightProjectionAudioService : Service() {
             Log.i(TAG, "phone media volume muted while car audio is active (was $before)")
         } else {
             prefs.edit().remove(MUTE_VOLUME_KEY).apply()
-            Log.w(TAG, "could not mute phone media volume")
+            LightProjectionAudio.reportWarning("Could not mute the phone's media volume for car audio")
         }
     }
 
@@ -359,27 +379,23 @@ class LightProjectionAudioService : Service() {
         if (!prefs.contains(MUTE_VOLUME_KEY)) return
         val before = prefs.getInt(MUTE_VOLUME_KEY, 0)
         prefs.edit().remove(MUTE_VOLUME_KEY).apply()
-        val audio = getSystemService(AudioManager::class.java) ?: return
+        val audio = getSystemService(AudioManager::class.java)
+        if (audio == null) {
+            LightProjectionAudio.reportWarning("Phone media volume was not restored (was $before): audio service unavailable")
+            return
+        }
         runCatching {
             // Only restore if it is still the 0 we set; a user's own change wins.
-            if (audio.getStreamVolume(AudioManager.STREAM_MUSIC) != 0) return@runCatching
+            if (audio.getStreamVolume(AudioManager.STREAM_MUSIC) != 0) return@runCatching false
             audio.setStreamVolume(AudioManager.STREAM_MUSIC, before, 0)
-            Log.i(TAG, "phone media volume restored to $before")
+            true
+        }.onSuccess { restored ->
+            if (restored) Log.i(TAG, "phone media volume restored to $before")
+        }.onFailure {
+            LightProjectionAudio.reportWarning(
+                "Phone media volume was not restored (was $before): ${it.message ?: it::class.simpleName}",
+            )
         }
-    }
-
-    private fun rms(buffer: ByteArray, length: Int): Int {
-        var sum = 0.0
-        var count = 0
-        var i = 0
-        while (i + 1 < length) {
-            val sample = (((buffer[i + 1].toInt() shl 8) or (buffer[i].toInt() and 0xFF)).toShort()).toInt()
-            sum += sample.toDouble() * sample
-            count++
-            i += 2
-        }
-        if (count == 0) return 0
-        return kotlin.math.sqrt(sum / count).toInt()
     }
 
     companion object {
