@@ -64,7 +64,8 @@ car canvas.
 | `video/CarCanvasTextLayer.kt` | Header, launcher, app pages, progress and text helpers |
 | `video/CarCanvasControlLayer.kt` | Bottom bars, controls and vector icons |
 | `video/CarCanvasMapLayer.kt` | Navigation map, guidance glyph, speed pill, search keyboard and results |
-| `video/H264Encoder.kt` | MediaCodec H.264 encoder fed with I420 frames |
+| `video/H264Encoder.kt` | MediaCodec H.264 encoder fed with ARGB frames in the encoder's I420/NV12 layout; SPS/PPS cache and IDR config attachment |
+| `video/AvcCodec.kt` | Narrow codec interface plus the production MediaCodec adapter, letting the encoder run under host tests |
 | `video/H264AnnexB.kt` | AVCC-to-Annex-B conversion, SPS/PPS handling and IDR detection |
 | `video/YuvConverter.kt` | ARGB to I420 and I420 to NV12/NV21 conversion |
 | `video/VideoPipeline.kt` | Render → convert → encode loop that hands access units to the session |

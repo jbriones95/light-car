@@ -2,7 +2,18 @@ package dev.jbrio.lightcar.video
 
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
-import android.media.MediaFormat
+
+/** One encoder surface used by [VideoPipeline]. */
+internal interface VideoPipelineEncoder {
+    fun start()
+    fun encodeArgb(
+        pixels: IntArray,
+        presentationTimeUs: Long,
+        onAccessUnit: (Long, ByteArray) -> Unit,
+    ): Boolean
+    fun drainOutput(onAccessUnit: (Long, ByteArray) -> Unit)
+    fun stop()
+}
 
 /**
  * H.264 encoder for the Android Auto video channel.
@@ -12,29 +23,44 @@ import android.media.MediaFormat
  * SPS/PPS are cached from the encoder and re-attached to every IDR so a head
  * unit that joins late can still decode.
  */
-class H264Encoder(
+internal class H264Encoder internal constructor(
     private val width: Int,
     private val height: Int,
     private val bitrate: Int = 2_000_000,
     private val fps: Int = 15,
     /** Called with SPS/PPS in Annex B form, to send as the CODEC_CONFIG message. */
     private val onCodecConfig: (ByteArray) -> Unit = {},
-) {
+    private val codecFactory: () -> AvcCodec,
+) : VideoPipelineEncoder {
+    constructor(
+        width: Int,
+        height: Int,
+        bitrate: Int = 2_000_000,
+        fps: Int = 15,
+        onCodecConfig: (ByteArray) -> Unit = {},
+    ) : this(
+        width = width,
+        height = height,
+        bitrate = bitrate,
+        fps = fps,
+        onCodecConfig = onCodecConfig,
+        codecFactory = { MediaCodecAvcCodec() },
+    )
+
     private enum class InputLayout { I420, NV12 }
 
-    private var codec: MediaCodec? = null
-    private val bufferInfo = MediaCodec.BufferInfo()
+    private var codec: AvcCodec? = null
+    private val bufferInfo = AvcCodecOutput()
     private var config: ByteArray? = null
     private var colorFormat: Int = MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible
     private var inputLayout: InputLayout = InputLayout.NV12
     private var yuvBuffer: ByteArray = ByteArray(0)
     private var yuvSize: Int = 0
 
-    fun start() {
-        val mediaCodec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+    override fun start() {
+        val newCodec = codecFactory()
         try {
-            val capabilities = mediaCodec.codecInfo.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC)
-            colorFormat = pickColorFormat(capabilities.colorFormats)
+            colorFormat = pickColorFormat(newCodec.colorFormats())
             inputLayout = when (colorFormat) {
                 MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Planar -> InputLayout.I420
                 else -> InputLayout.NV12
@@ -42,17 +68,11 @@ class H264Encoder(
             yuvSize = YuvConverter.frameSize(width, height)
             if (yuvBuffer.size < yuvSize) yuvBuffer = ByteArray(yuvSize)
 
-            val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
-                setInteger(MediaFormat.KEY_COLOR_FORMAT, colorFormat)
-                setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
-                setInteger(MediaFormat.KEY_FRAME_RATE, fps)
-                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
-            }
-            mediaCodec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-            mediaCodec.start()
-            codec = mediaCodec
+            newCodec.configure(width, height, colorFormat, bitrate, fps)
+            newCodec.start()
+            codec = newCodec
         } catch (error: Throwable) {
-            runCatching { mediaCodec.release() }
+            runCatching { newCodec.release() }
             throw error
         }
     }
@@ -62,60 +82,54 @@ class H264Encoder(
      * Annex B bytes of every finished access unit. Returns false when no input
      * buffer was available and the caller should retry later.
      */
-    fun encodeArgb(
+    override fun encodeArgb(
         pixels: IntArray,
         presentationTimeUs: Long,
         onAccessUnit: (Long, ByteArray) -> Unit,
     ): Boolean {
-        val mediaCodec = codec ?: return false
-        drain(mediaCodec, onAccessUnit)
+        val active = codec ?: return false
+        drain(active, onAccessUnit)
 
-        val inputIndex = mediaCodec.dequeueInputBuffer(10_000)
+        val inputIndex = active.dequeueInputBuffer(10_000)
         if (inputIndex < 0) return false
-        val input = mediaCodec.getInputBuffer(inputIndex) ?: return false
+        val input = active.getInputBuffer(inputIndex) ?: return false
         when (inputLayout) {
             InputLayout.I420 -> YuvConverter.argbToI420(pixels, width, height, yuvBuffer)
             InputLayout.NV12 -> YuvConverter.argbToNv12(pixels, width, height, yuvBuffer)
         }
         input.clear()
         input.put(yuvBuffer, 0, yuvSize)
-        mediaCodec.queueInputBuffer(inputIndex, 0, yuvSize, presentationTimeUs, 0)
-        drain(mediaCodec, onAccessUnit)
+        active.queueInputBuffer(inputIndex, 0, yuvSize, presentationTimeUs, 0)
+        drain(active, onAccessUnit)
         return true
     }
 
     /** Drains delayed encoder output without submitting a new frame. */
-    fun drainOutput(onAccessUnit: (Long, ByteArray) -> Unit) {
-        val mediaCodec = codec ?: return
-        drain(mediaCodec, onAccessUnit)
+    override fun drainOutput(onAccessUnit: (Long, ByteArray) -> Unit) {
+        val active = codec ?: return
+        drain(active, onAccessUnit)
     }
 
-    fun stop() {
-        val mediaCodec = codec ?: return
+    override fun stop() {
+        val active = codec ?: return
         codec = null
-        runCatching { mediaCodec.stop() }
-        runCatching { mediaCodec.release() }
+        runCatching { active.stop() }
+        runCatching { active.release() }
     }
 
-    private fun drain(mediaCodec: MediaCodec, onAccessUnit: (Long, ByteArray) -> Unit) {
+    private fun drain(active: AvcCodec, onAccessUnit: (Long, ByteArray) -> Unit) {
         while (true) {
-            val index = mediaCodec.dequeueOutputBuffer(bufferInfo, 0)
+            val index = active.dequeueOutputBuffer(bufferInfo, 0)
             when {
                 index == MediaCodec.INFO_TRY_AGAIN_LATER -> return
 
                 index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
-                    val format = mediaCodec.outputFormat
-                    val csd0 = format.getByteBuffer("csd-0")?.let { buffer ->
-                        ByteArray(buffer.remaining()).also { buffer.get(it) }
-                    }
-                    val csd1 = format.getByteBuffer("csd-1")?.let { buffer ->
-                        ByteArray(buffer.remaining()).also { buffer.get(it) }
-                    }
-                    H264AnnexB.config(csd0, csd1)?.let { storeConfig(it) }
+                    val output = active.outputConfig()
+                    H264AnnexB.config(output?.csd0, output?.csd1)?.let { storeConfig(it) }
                 }
 
                 index >= 0 -> {
-                    val output = mediaCodec.getOutputBuffer(index)
+                    val output = active.getOutputBuffer(index)
                     if (output != null && bufferInfo.size > 0) {
                         output.position(bufferInfo.offset)
                         output.limit(bufferInfo.offset + bufferInfo.size)
@@ -128,7 +142,7 @@ class H264Encoder(
                             onAccessUnit(bufferInfo.presentationTimeUs, annexB)
                         }
                     }
-                    mediaCodec.releaseOutputBuffer(index, false)
+                    active.releaseOutputBuffer(index, false)
                     if (bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) return
                 }
 

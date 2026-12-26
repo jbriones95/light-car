@@ -10,18 +10,55 @@ import dev.jbrio.lightcar.car.ProjectionLayout
  * session. Runs on its own thread because both drawing and MediaCodec are
  * blocking and the session's reader loop must stay responsive.
  */
-class VideoPipeline(
+class VideoPipeline internal constructor(
     private val width: Int,
     private val height: Int,
-    private val layout: ProjectionLayout = ProjectionLayout.full(width, height),
-    private val resources: Resources,
     private val stateProvider: () -> DriveUiState,
     private val onFrame: (timestampMicros: Long, h264: ByteArray) -> Unit,
-    private val onCodecConfig: (ByteArray) -> Unit = {},
-    private val refreshToken: () -> Long = { 0L },
-    private val fps: Int = 10,
-    private val onError: (String) -> Unit = {},
+    private val fps: Int,
+    private val refreshToken: () -> Long,
+    private val onError: (String) -> Unit,
+    private val rendererFactory: () -> (DriveUiState) -> IntArray,
+    private val encoderFactory: () -> VideoPipelineEncoder,
+    private val sleeper: (Long) -> Unit,
+    private val wallClockMs: () -> Long,
+    private val nanoTime: () -> Long,
 ) {
+    constructor(
+        width: Int,
+        height: Int,
+        layout: ProjectionLayout = ProjectionLayout.full(width, height),
+        resources: Resources,
+        stateProvider: () -> DriveUiState,
+        onFrame: (timestampMicros: Long, h264: ByteArray) -> Unit,
+        onCodecConfig: (ByteArray) -> Unit = {},
+        refreshToken: () -> Long = { 0L },
+        fps: Int = 10,
+        onError: (String) -> Unit = {},
+    ) : this(
+        width = width,
+        height = height,
+        stateProvider = stateProvider,
+        onFrame = onFrame,
+        fps = fps,
+        refreshToken = refreshToken,
+        onError = onError,
+        rendererFactory = {
+            val renderer = CarCanvasRenderer(layout, resources)
+            val pixels = IntArray(width * height)
+            val render: (DriveUiState) -> IntArray = { state ->
+                val bitmap = renderer.render(state)
+                bitmap.getPixels(pixels, 0, width, 0, 0, width, height)
+                pixels
+            }
+            render
+        },
+        encoderFactory = { H264Encoder(width, height, fps = fps, onCodecConfig = onCodecConfig) },
+        sleeper = { Thread.sleep(it) },
+        wallClockMs = System::currentTimeMillis,
+        nanoTime = System::nanoTime,
+    )
+
     private var thread: Thread? = null
 
     @Volatile
@@ -41,13 +78,12 @@ class VideoPipeline(
     }
 
     private fun loop() {
-        val renderer = CarCanvasRenderer(layout, resources)
-        var encoder: H264Encoder? = null
-        val pixels = IntArray(width * height)
-        val sessionStartNanos = System.nanoTime()
+        val render = rendererFactory()
+        var encoder: VideoPipelineEncoder? = null
+        val sessionStartNanos = nanoTime()
         var lastErrorAt = 0L
         fun report(message: String) {
-            val now = System.nanoTime()
+            val now = nanoTime()
             if (lastErrorAt == 0L || now - lastErrorAt > 3_000_000_000L) {
                 lastErrorAt = now
                 runCatching { onError(message) }
@@ -60,25 +96,19 @@ class VideoPipeline(
         try {
             while (running) {
                 try {
-                    val current = encoder ?: H264Encoder(
-                        width,
-                        height,
-                        fps = fps,
-                        onCodecConfig = onCodecConfig,
-                    ).also {
+                    val current = encoder ?: encoderFactory().also {
                         it.start()
                         encoder = it
                         firstFrame = true
                     }
                     val state = stateProvider()
-                    val nowNanos = System.nanoTime()
-                    val minute = System.currentTimeMillis() / 60_000L
+                    val nowNanos = nanoTime()
+                    val minute = wallClockMs() / 60_000L
                     val refresh = refreshToken()
                     val changed = firstFrame || state != lastState || minute != lastMinute ||
                         refresh != lastRefreshToken
                     if (changed) {
-                        val bitmap = renderer.render(state)
-                        bitmap.getPixels(pixels, 0, width, 0, 0, width, height)
+                        val pixels = render(state)
                         val presentationTimeUs = (nowNanos - sessionStartNanos) / 1_000
                         val queued = current.encodeArgb(pixels, presentationTimeUs) { timestamp, data ->
                             if (running) onFrame(timestamp, data)
@@ -108,7 +138,7 @@ class VideoPipeline(
                     encoder = null
                     firstFrame = true
                     try {
-                        Thread.sleep(250)
+                        sleeper(250)
                     } catch (interrupted: InterruptedException) {
                         throw interrupted
                     }
@@ -116,7 +146,7 @@ class VideoPipeline(
                 }
                 if (!running) break
                 try {
-                    Thread.sleep((1_000L / fps).coerceAtLeast(1L))
+                    sleeper((1_000L / fps).coerceAtLeast(1L))
                 } catch (_: InterruptedException) {
                     break
                 }

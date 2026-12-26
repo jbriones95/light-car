@@ -5,8 +5,10 @@
 The protocol core (`tool/.../car/`) is plain Kotlin with no Android imports, so
 most of it runs as host tests. The suite covers framing, bounded per-channel
 message reassembly, protobuf, TLS, Wi-Fi certificate pinning, message encoding,
-discovery parsing, touch mapping, app discovery and polling, drive state, and
-full loopback projection sessions over both TCP and a USB accessory pipe.
+discovery parsing, touch mapping, app discovery and polling, drive state, H.264
+encoder input/config handling, video pipeline frame gating and recovery, session
+controller lifecycle, and full loopback projection sessions over both TCP and a
+USB accessory pipe.
 
 ```powershell
 .\gradlew.bat :tool:testDebugUnitTest
