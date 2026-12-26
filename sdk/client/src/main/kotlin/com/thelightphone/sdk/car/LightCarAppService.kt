@@ -107,9 +107,12 @@ class LightCarAppService : Service() {
 
     private fun replyState(message: Message) {
         val replyTo = message.replyTo ?: return
-        val state = runCatching { LightCarAppRegistry.handler?.state() }
+        val raw = runCatching { LightCarAppRegistry.handler?.state() }
             .getOrNull()
-            ?: LightCarAppState(ready = false, status = "Starting")
+        val state = raw?.withBoundedMapImage() ?: LightCarAppState(ready = false, status = "Starting")
+        if (raw != null && state.mapImage == null && raw.mapImage?.isNotEmpty() == true) {
+            Log.w(TAG, state.error)
+        }
         val reply = Message.obtain(null, LightCarProtocol.MSG_STATE_REPLY).apply {
             data = state.toBundle()
         }

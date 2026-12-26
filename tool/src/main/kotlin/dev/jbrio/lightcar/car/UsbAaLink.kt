@@ -28,7 +28,7 @@ class UsbAaLink(
     override fun writeFrames(frames: List<AaFrame>) {
         try {
             synchronized(writeLock) {
-                frames.forEach { AaFraming.writeFrame(output, it) }
+                AaFraming.writeFrames(output, frames)
             }
         } catch (e: IOException) {
             throw AaProtocolException("USB accessory disconnected", e)

@@ -60,10 +60,30 @@ jobs:
             echo "version_code=$version_code"
           } >> "$GITHUB_OUTPUT"
 
+      - name: Prepare release signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.LIGHTCAR_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "::error::Configure the LIGHTCAR_KEYSTORE_BASE64 repository secret with the base64-encoded release keystore"
+            exit 1
+          fi
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/lightcar-release.keystore"
+
       - name: Test and build release APK
+        env:
+          LIGHTCAR_KEYSTORE_FILE: ${{ runner.temp }}/lightcar-release.keystore
+          LIGHTCAR_KEYSTORE_PASSWORD: ${{ secrets.LIGHTCAR_KEYSTORE_PASSWORD }}
+          LIGHTCAR_KEY_ALIAS: ${{ secrets.LIGHTCAR_KEY_ALIAS }}
+          LIGHTCAR_KEY_PASSWORD: ${{ secrets.LIGHTCAR_KEY_PASSWORD }}
         run: |
           ./gradlew -p plugin test --console=plain
-          ./gradlew :tool:testDebugUnitTest :sdk:client:testDebugUnitTest :tool:lintRelease :tool:assembleRelease --console=plain
+          ./gradlew :tool:testDebugUnitTest :sdk:client:testDebugUnitTest :tool:lintRelease :tool:assembleRelease \
+            -PlightCar.requireReleaseSigning=true --console=plain
+
+      - name: Remove release signing key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/lightcar-release.keystore"
 
       - name: Stage release APK
         env:

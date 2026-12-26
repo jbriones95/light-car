@@ -156,6 +156,12 @@ object AaFraming {
         return out.toByteArray()
     }
 
+    /** Writes every frame and flushes once, avoiding a flush per split frame. */
+    fun writeFrames(out: java.io.OutputStream, frames: List<AaFrame>) {
+        frames.forEach { writeFrame(out, it) }
+        out.flush()
+    }
+
     fun writeFrame(out: java.io.OutputStream, frame: AaFrame) {
         out.write(frame.header.toBytes())
         val size = frame.payload.size
@@ -170,7 +176,6 @@ object AaFraming {
             out.write(total and 0xFF)
         }
         out.write(frame.payload)
-        out.flush()
     }
 }
 
@@ -227,33 +232,80 @@ class AaFrameReader(private val input: InputStream) {
  * single stream, so each channel gets its own assembler.
  */
 class AaMessageAssembler {
-    private val pending = LinkedHashMap<Int, java.io.ByteArrayOutputStream>()
+    private class PendingMessage(
+        val totalSize: Int?,
+        val out: java.io.ByteArrayOutputStream,
+    )
 
-    /** Adds a frame payload and returns the complete message once finished. */
-    fun append(header: AaFrameHeader, payload: ByteArray): AssembledMessage? {
+    private val pending = LinkedHashMap<Int, PendingMessage>()
+
+    /**
+     * Adds a frame payload and returns the complete message once finished.
+     * [totalSize] is the declared plain message size from a FIRST frame.
+     */
+    fun append(
+        header: AaFrameHeader,
+        payload: ByteArray,
+        totalSize: Int? = null,
+    ): AssembledMessage? {
+        if (payload.size > MAX_MESSAGE_SIZE) {
+            throw AaProtocolException("Message exceeds ${MAX_MESSAGE_SIZE} bytes")
+        }
         when (header.frameType) {
             AaFrameType.BULK -> {
-                pending.clear()
+                // A whole message replaces only any partial message on this
+                // channel; other channels may still be mid-message.
+                pending.remove(header.channelId)
                 return AssembledMessage(header.channelId, header.messageType, payload)
             }
 
             AaFrameType.FIRST -> {
-                pending.clear()
-                val out = java.io.ByteArrayOutputStream()
+                if (totalSize != null) {
+                    if (totalSize <= 0 || totalSize > MAX_MESSAGE_SIZE) {
+                        throw AaProtocolException("Invalid message size: $totalSize")
+                    }
+                    if (payload.size > totalSize) {
+                        throw AaProtocolException(
+                            "FIRST frame is ${payload.size} bytes, larger than declared total $totalSize",
+                        )
+                    }
+                }
+                val out = java.io.ByteArrayOutputStream(
+                    (totalSize ?: payload.size).coerceAtLeast(payload.size).coerceAtLeast(64),
+                )
                 out.write(payload)
-                pending[header.channelId] = out
+                pending[header.channelId] = PendingMessage(totalSize, out)
                 return null
             }
 
             AaFrameType.MIDDLE, AaFrameType.LAST -> {
-                val out = pending[header.channelId]
+                val entry = pending[header.channelId]
                     ?: throw AaProtocolException(
                         "Got a ${header.frameType} frame on channel ${header.channelId} without a FIRST frame"
                     )
-                out.write(payload)
+                val nextSize = entry.out.size() + payload.size
+                if (nextSize > MAX_MESSAGE_SIZE) {
+                    throw AaProtocolException("Message exceeds ${MAX_MESSAGE_SIZE} bytes")
+                }
+                if (entry.totalSize != null && nextSize > entry.totalSize) {
+                    throw AaProtocolException(
+                        "Message exceeds its declared size ${entry.totalSize}",
+                    )
+                }
+                entry.out.write(payload)
                 if (header.frameType == AaFrameType.LAST) {
                     pending.remove(header.channelId)
-                    return AssembledMessage(header.channelId, header.messageType, out.toByteArray())
+                    if (entry.totalSize != null && entry.out.size() != entry.totalSize) {
+                        throw AaProtocolException(
+                            "Message ended at ${entry.out.size()} bytes, expected ${entry.totalSize}",
+                        )
+                    }
+                    return AssembledMessage(header.channelId, header.messageType, entry.out.toByteArray())
+                }
+                if (entry.totalSize != null && entry.out.size() == entry.totalSize) {
+                    throw AaProtocolException(
+                        "MIDDLE frame completed a ${entry.totalSize} byte message without a LAST frame",
+                    )
                 }
                 return null
             }
@@ -262,6 +314,11 @@ class AaMessageAssembler {
 
     fun reset() {
         pending.clear()
+    }
+
+    companion object {
+        /** Upper bound for one reassembled message, across all of its frames. */
+        const val MAX_MESSAGE_SIZE: Int = 4 * 1024 * 1024
     }
 }
 

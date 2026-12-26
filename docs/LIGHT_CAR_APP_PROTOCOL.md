@@ -103,7 +103,7 @@ Optional navigation fields:
 
 | Key | Type | Meaning |
 |---|---|---|
-| `map_image` | byte array | Latest JPEG frame of the app's map |
+| `map_image` | byte array | Latest JPEG frame of the app's map; capped at 512 KiB (`LightCarProtocol.MAX_MAP_IMAGE_BYTES`). An oversized frame is dropped and reported through `error` |
 | `map_revision` | int | Increases when the frame changes; Light Car reuses bytes while unchanged |
 | `map_known_revision` | int | Optional request/command field: the revision the client already has; the app omits unchanged `map_image` bytes when it matches |
 | `map_mime` | string | Image MIME type, currently `image/jpeg` |
@@ -131,7 +131,7 @@ The service answers each command with a fresh state reply.
 | `project_stop` | | The car map page closed; stop frames unless guidance is active |
 | `map_scroll` | `map_dx`, `map_dy` | Pan by normalized fractions of the map frame |
 | `map_scale` | `map_scale`, `map_focus_x`, `map_focus_y` | Pinch zoom factor and normalized focus point |
-| `map_viewport` | `map_left`, `map_top`, `map_right`, `map_bottom` | Visible map rectangle as fractions of the map frame |
+| `map_viewport` | `map_left`, `map_top`, `map_right`, `map_bottom`; optional `map_frame_left`, `map_frame_top`, `map_frame_right`, `map_frame_bottom` | Visible map rectangle as fractions of the video frame, plus the same rectangle in the map image frame after the host's center crop |
 | `map_locate` | | Recenter / cycle location mode (double-tap on the map) |
 
 The SDK's `LightCarAppHandler` exposes typed hooks for the navigation
@@ -168,9 +168,13 @@ implementations are no-ops, so older handlers keep working.
   Back from navigation search or results steps back a page first.
 
 All pages are laid out inside the head unit's content rectangle. The map image
-is full-bleed inside that rectangle while text keeps its padding; touch
-hit-testing shares the same geometry as the renderer, and raw touch-panel
-coordinates are mapped into the video frame first.
+is full-bleed inside that rectangle while text keeps its padding; the image is
+center-cropped without stretching to fill the map destination, and touch
+hit-testing shares the same geometry as the renderer. Raw touch-panel
+coordinates are mapped into the video frame first. New hosts send the optional
+map-frame viewport fields so map apps can center guidance in the visible part
+of their cropped image; older apps ignore the extra keys and keep using the
+video-frame rectangle.
 
 ### Projection reliability
 
@@ -206,9 +210,11 @@ playback headlessly with `Context.lightAudio()` so the service can answer
 `state()` and handle transport commands without Amp's Activity open.
 
 An app with navigation support can send JPEG map frames (typically around
-800x450, a few frames per second to stay under the Binder transaction limit),
-run search against its own engine, and forward map gestures to its map
-library.
+800x450, a few frames per second to stay under the Binder transaction limit).
+Keep each encoded frame at or below 512 KiB: the SDK drops larger frames before
+a state reply is sent and reports the limit in the state's `error` field.
+Reuse the byte array while `mapRevision` is unchanged, and forward map gestures
+to your map library.
 
 ## Limitations
 

@@ -24,6 +24,7 @@ import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 
 /**
@@ -44,6 +45,7 @@ class AaSessionLoopbackTest {
     private class FakeHeadUnit(
         name: String,
         private val forbidPhonePings: Boolean = false,
+        private val clientKeyManager: KeyManager? = null,
         private val linkProvider: () -> Link,
     ) : Thread(name) {
         val videoFrame = CompletableFuture<CarVideoFrame>()
@@ -68,17 +70,18 @@ class AaSessionLoopbackTest {
             val reader = AaFrameReader(BufferedInputStream(input))
             val output = BufferedOutputStream(outputStream)
             val assembler = AaMessageAssembler()
-            val tls = AaTls.client(AaTls.trustAllManager())
+            val tls = AaTls.client(AaTls.trustAllManager(), clientKeyManager)
             var postAuth = false
 
             fun send(channel: Int, type: AaMessageType, encrypted: Boolean, id: Int, body: ByteArray) {
                 val payload = byteArrayOf((id ushr 8).toByte(), id.toByte()) + body
-                AaFraming.encode(
+                val frames = AaFraming.encode(
                     channel,
                     type,
                     if (encrypted) AaEncryption.ENCRYPTED else AaEncryption.PLAIN,
                     payload,
-                ) { chunk -> tls.encrypt(chunk) }.forEach { AaFraming.writeFrame(output, it) }
+                ) { chunk -> tls.encrypt(chunk) }
+                AaFraming.writeFrames(output, frames)
             }
 
             fun read(): AssembledMessage {
@@ -93,7 +96,7 @@ class AaSessionLoopbackTest {
                     } else {
                         frame.payload
                     }
-                    val message = assembler.append(frame.header, payload) ?: continue
+                    val message = assembler.append(frame.header, payload, frame.totalSize) ?: continue
                     if (forbidPhonePings && message.messageId() == AaControlId.PING_REQUEST) {
                         throw AssertionError("phone originated a ping on USB")
                     }
@@ -309,7 +312,10 @@ class AaSessionLoopbackTest {
     @Test
     fun `projects a video frame over tcp`() {
         val serverSocket = ServerSocket(0)
-        val fake = FakeHeadUnit("fake-head-unit-tcp") {
+        val fake = FakeHeadUnit(
+            "fake-head-unit-tcp",
+            clientKeyManager = keyManager(),
+        ) {
             val socket = serverSocket.accept()
             Link(socket.getInputStream(), socket.getOutputStream()) {
                 socket.close()
@@ -317,12 +323,15 @@ class AaSessionLoopbackTest {
             }
         }
         fake.start()
+        val reportedFingerprint = AtomicReference<String?>(null)
         val session = AaSession.tcp(
             host = "127.0.0.1",
             port = serverSocket.localPort,
             keyManager = keyManager(),
+            onTlsEstablished = { reportedFingerprint.set(it) },
         )
         verifyProjection(session, fake)
+        assertNotNull(reportedFingerprint.get(), "TLS-established callback did not report the head unit certificate")
     }
 
     @Test

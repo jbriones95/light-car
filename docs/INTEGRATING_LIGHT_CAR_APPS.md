@@ -182,7 +182,8 @@ A navigation app keeps guidance state in memory and does not need audio. In
   `STOP`.
 - `mapImage`, `mapRevision`, `mapMime`: a small JPEG of the map whenever it
   changes. Around 800x450 at a few frames per second stays comfortably under
-  Binder limits. Reuse the byte array while `mapRevision` is unchanged.
+  Binder limits; frames above 512 KiB are dropped by the SDK and reported in
+  `error`. Reuse the byte array while `mapRevision` is unchanged.
 - `speedMps` and `speedLimitMps` (optional): drive the speed and limit pills on
   the map.
 

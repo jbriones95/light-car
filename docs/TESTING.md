@@ -3,10 +3,10 @@
 ## Automated tests
 
 The protocol core (`tool/.../car/`) is plain Kotlin with no Android imports, so
-most of it runs as host tests. The suite covers framing, protobuf, TLS, message
-encoding, discovery parsing, touch mapping, app discovery and polling, drive
-state, and full loopback projection sessions over both TCP and a USB accessory
-pipe.
+most of it runs as host tests. The suite covers framing, bounded per-channel
+message reassembly, protobuf, TLS, Wi-Fi certificate pinning, message encoding,
+discovery parsing, touch mapping, app discovery and polling, drive state, and
+full loopback projection sessions over both TCP and a USB accessory pipe.
 
 ```powershell
 .\gradlew.bat :tool:testDebugUnitTest
@@ -39,25 +39,41 @@ tests, release lint and `:tool:assembleRelease`, then uploads
 `versionName` in `tool/lighttool.toml`; release notes live in
 `.github/release-notes/<version>.md`.
 
+Release signing comes from repository secrets: `LIGHTCAR_KEYSTORE_BASE64`
+(base64 of the release keystore), `LIGHTCAR_KEYSTORE_PASSWORD`,
+`LIGHTCAR_KEY_ALIAS` and `LIGHTCAR_KEY_PASSWORD`. The workflow decodes the
+keystore to a temporary runner file, passes `-PlightCar.requireReleaseSigning=true`
+so a missing secret fails the build, removes the file afterward, and only then
+publishes the APK.
+
 The same checks can be run locally before tagging:
 
 ```powershell
 .\gradlew.bat :tool:lintRelease :tool:assembleRelease
 ```
 
-- Lint: 0 errors, 6 warnings. The warnings are the generated manifest's
+Without the `LIGHTCAR_*` environment variables, a local release build falls
+back to the public Light SDK dev key for verification only. To exercise the CI
+signing path locally, set all four `LIGHTCAR_*` variables and pass
+`-PlightCar.requireReleaseSigning=true`.
+
+- Lint: 0 errors, 7 warnings. The warnings are the generated manifest's
   portrait orientation (2), the generated manifest missing an application icon,
   `UseCompatLoadingForDrawables` in the canvas icon loader,
-  `CustomX509TrustManager` on the trust-all Wi-Fi path, and `UseKtx` on
-  `Bitmap.createBitmap`.
+  `CustomX509TrustManager` on the USB trust-all and Wi-Fi pinning paths (2),
+  and `UseKtx` on `Bitmap.createBitmap`.
 - R8 release build succeeds. R8 prints "An error occurred when parsing kotlin
   metadata" because AGP 8.12.3's bundled R8 is older than Kotlin 2.3.20; there
   are no missing-class or resource errors.
-- Release APK signing: the repo contains no production signing key, so
-  `tool-release.apk` is signed with the public Light SDK dev key
+- Release APK signing: CI requires the `LIGHTCAR_*` secrets above. Local debug
+  and unsigned-secret fallback release builds use the public Light SDK dev key
   (`CN=LightSDK Dev`, `sdk/keys/lightsdk-dev.jks`, password `android`). Do not
   treat a locally built release APK as production-signed. The APK contains the
   dev TLS certificate asset (`assets/lightcar-tls.p12`) and no keystore.
+- Manifest backup check: the generated release manifest has
+  `allowBackup="false"`, `fullBackupContent` and `dataExtractionRules`, and the
+  SDK's rules exclude app-private files, databases and preferences from both
+  cloud backup and device-to-device transfer.
 
 ## Audio path measurements
 

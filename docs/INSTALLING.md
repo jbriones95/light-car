@@ -23,8 +23,10 @@ This is the simplest option for a development build:
 adb install -r tool\build\outputs\apk\debug\tool-debug.apk
 ```
 
-If the phone already has a differently signed copy of Light Car, uninstall it
-first or sign builds with the same key.
+If the phone already has a differently signed copy of Light Car (for example a
+locally built debug APK), uninstall it first or sign builds with the same key.
+Published release APKs are signed by the GitHub Actions release workflow; local
+debug builds use the public SDK development key.
 
 ## Through the LightOS Tool Manager
 

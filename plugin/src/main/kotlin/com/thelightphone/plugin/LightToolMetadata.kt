@@ -24,6 +24,8 @@ data class LightToolMetadata(
     val serverPackage: String,
     val orientation: String? = null,
     val largeHeap: Boolean = false,
+    /** When false, generated tools disable cloud backup and device-to-device transfer. */
+    val allowBackup: Boolean = true,
     /** Light Car app category for the `light-car` capability: MEDIA, NAVIGATION or OTHER. */
     val lightCarKind: String? = null,
 ) {
@@ -67,6 +69,7 @@ data class LightToolMetadata(
                 serverPackage = validateServerPackage(tool.tomlString("serverPackage"), allowAltServerPackage),
                 orientation = validateOrientation(tool.tomlString("orientation")),
                 largeHeap = validateLargeHeap(tool.tomlBoolean(LightToolPolicy.LARGE_HEAP)),
+                allowBackup = validateAllowBackup(tool.tomlBoolean(LightToolPolicy.ALLOW_BACKUP)),
                 lightCarKind = validateLightCarKind(tool.tomlString("lightCarKind"), capabilities),
             )
         }
@@ -134,6 +137,9 @@ data class LightToolMetadata(
 
         /** Absent = false; a non-boolean value is rejected by [tomlBoolean]. */
         private fun validateLargeHeap(value: Boolean?): Boolean = value ?: false
+
+        /** Absent = true; tool metadata must opt in explicitly to exclude backups. */
+        private fun validateAllowBackup(value: Boolean?): Boolean = value ?: true
 
         private fun validateLightCarKind(value: String?, capabilities: List<String>): String? {
             if (LightToolPolicy.LIGHT_CAR !in capabilities) return null
@@ -208,6 +214,7 @@ object LightToolPolicy {
     val ALLOWED_ORIENTATIONS: Set<String> = setOf("portrait")
 
     const val LARGE_HEAP: String = "largeHeap"
+    const val ALLOW_BACKUP: String = "allowBackup"
 
     val ALLOWED_PERMISSIONS: Set<String> = setOf(
         "android.permission.INTERNET",

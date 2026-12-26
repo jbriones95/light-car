@@ -13,6 +13,7 @@ class ManifestGeneratorTest {
         serverPackage: String = "com.lightos",
         orientation: String? = null,
         largeHeap: Boolean = false,
+        allowBackup: Boolean = true,
     ): String = ManifestGenerator.render(
         LightToolMetadata(
             toolId = "com.example.mytool",
@@ -24,6 +25,7 @@ class ManifestGeneratorTest {
             serverPackage = serverPackage,
             orientation = orientation,
             largeHeap = largeHeap,
+            allowBackup = allowBackup,
         )
     )
 
@@ -271,5 +273,22 @@ class ManifestGeneratorTest {
     fun `without largeHeap the manifest never mentions largeHeap`() {
         val xml = render()
         assertFalse(xml.contains("largeHeap"))
+    }
+
+    @Test
+    fun `allowBackup false disables backup and device transfer`() {
+        val xml = render(allowBackup = false)
+
+        assertTrue(xml.contains("""android:allowBackup="false""""))
+        assertTrue(xml.contains("""android:fullBackupContent="@xml/light_sdk_backup_rules""""))
+        assertTrue(xml.contains("""android:dataExtractionRules="@xml/light_sdk_data_extraction_rules""""))
+    }
+
+    @Test
+    fun `allowBackup defaults to true and leaves backup attributes out`() {
+        val xml = render()
+        assertFalse(xml.contains("allowBackup"))
+        assertFalse(xml.contains("fullBackupContent"))
+        assertFalse(xml.contains("dataExtractionRules"))
     }
 }

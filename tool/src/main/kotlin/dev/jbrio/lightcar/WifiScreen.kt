@@ -28,6 +28,7 @@ import dev.jbrio.lightcar.car.AaTls
 import dev.jbrio.lightcar.car.AaTransport
 import dev.jbrio.lightcar.car.HeadUnitScanner
 import dev.jbrio.lightcar.car.PhoneCertificate
+import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -112,7 +113,7 @@ class WifiViewModel : com.thelightphone.sdk.LightViewModel<Unit>() {
         openDrive.value = false
     }
 
-    fun connect(pkcs12: ByteArray, password: String) {
+    fun connect(pkcs12: ByteArray, password: String, filesDir: File? = null) {
         if (busy.value || CarSessionController.state.value.isActive) return
         viewModelScope.launch {
             busy.value = true
@@ -124,6 +125,7 @@ class WifiViewModel : com.thelightphone.sdk.LightViewModel<Unit>() {
                         port = port.value.toIntOrNull() ?: AaTransport.DEFAULT_PORT,
                         pkcs12 = pkcs12,
                         password = password,
+                        filesDir = filesDir,
                     )
                 }
                 result
@@ -190,6 +192,7 @@ class WifiScreen(sealedActivity: SealedLightActivity) :
                     lightContext.readAsset(AaTls.KEYSTORE_ASSET),
                 ),
                 PhoneCertificate.password(lightContext.filesDir),
+                lightContext.filesDir,
             )
         }
 
@@ -246,6 +249,14 @@ class WifiScreen(sealedActivity: SealedLightActivity) :
                         modifier = Modifier.padding(top = 0.5f.verticalGridUnitsAsDp()),
                     )
                 }
+                LightText(
+                    text = "The first connection to a head unit saves the certificate it presents; " +
+                        "later connections to the same address must present the same certificate. " +
+                        "Clear saved head units under Settings > Certificate.",
+                    variant = LightTextVariant.Detail,
+                    lighten = true,
+                    modifier = Modifier.padding(top = 0.5f.verticalGridUnitsAsDp()),
+                )
                 LightMenuRow(
                     title = if (scanning) "Scanning..." else "Find head unit",
                     icon = LightIcons.SEARCH,

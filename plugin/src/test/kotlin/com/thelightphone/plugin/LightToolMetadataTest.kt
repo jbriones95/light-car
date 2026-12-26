@@ -145,6 +145,45 @@ class LightToolMetadataTest {
     }
 
     @Test
+    fun `allowBackup defaults to true and parses false`(@TempDir dir: Path) {
+        val default = writeToml(dir, """
+            [tool]
+            id = "com.example.mytool"
+            label = "My Tool"
+            versionCode = 1
+            versionName = "1.0.0"
+            serverPackage = "com.lightos"
+        """.trimIndent())
+        assertEquals(true, LightToolMetadata.parse(default).allowBackup)
+
+        val disabled = writeToml(dir, """
+            [tool]
+            id = "com.example.mytool"
+            label = "My Tool"
+            versionCode = 1
+            versionName = "1.0.0"
+            serverPackage = "com.lightos"
+            allowBackup = false
+        """.trimIndent())
+        assertEquals(false, LightToolMetadata.parse(disabled).allowBackup)
+    }
+
+    @Test
+    fun `non-boolean allowBackup fails`(@TempDir dir: Path) {
+        val file = writeToml(dir, """
+            [tool]
+            id = "com.example.mytool"
+            label = "My Tool"
+            versionCode = 1
+            versionName = "1.0.0"
+            serverPackage = "com.lightos"
+            allowBackup = "no"
+        """.trimIndent())
+
+        assertThrows<LightToolMetadataException> { LightToolMetadata.parse(file) }
+    }
+
+    @Test
     fun `unsupported orientation fails`(@TempDir dir: Path) {
         val file = writeToml(dir, """
             [tool]

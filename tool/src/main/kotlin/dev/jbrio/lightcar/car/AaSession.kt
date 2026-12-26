@@ -3,6 +3,7 @@ package dev.jbrio.lightcar.car
 import com.thelightphone.sdk.LightUsbAccessoryConnection
 import dev.jbrio.lightcar.CarLogRing
 import javax.net.ssl.KeyManager
+import javax.net.ssl.X509TrustManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -40,6 +41,10 @@ class AaSession internal constructor(
     private val onLogLine: (CarLogLine) -> Unit = {},
     internal val phoneName: String = "Light Phone 3",
     private val certificateNote: String = "",
+    /** Trust policy for the head unit certificate; USB keeps the cable as its boundary. */
+    private val trustManager: X509TrustManager = AaTls.trustAllManager(),
+    /** Called once TLS is up with the head unit certificate fingerprint, if one was sent. */
+    private val onTlsEstablished: (String?) -> Unit = {},
     /** Whether the phone originates pings; like the official phone, only on Wi-Fi. */
     private val sendPings: Boolean = true,
     /** Called when the head unit regains video focus or starts video. */
@@ -309,7 +314,11 @@ class AaSession internal constructor(
     }
 
     internal fun getOrCreateTls(): AaTls =
-        tls ?: AaTls.server(keyManager).also { tls = it }
+        tls ?: AaTls.server(keyManager, trustManager).also { tls = it }
+
+    internal fun notifyTlsEstablished(secure: AaTls) {
+        onTlsEstablished(secure.peerCertificateFingerprint)
+    }
 
     internal fun tlsHandshakeComplete(): Boolean = tls?.handshakeComplete == true
 
@@ -371,7 +380,7 @@ class AaSession internal constructor(
                     AaEncryption.PLAIN -> frame.payload
                     AaEncryption.ENCRYPTED -> secure!!.decrypt(frame.payload)
                 }
-                val message = assembler.append(frame.header, payload) ?: continue
+                val message = assembler.append(frame.header, payload, frame.totalSize) ?: continue
                 messages.handleMessage(message)
             }
             val closedByPeer = synchronized(lifecycleLock) {
@@ -498,6 +507,8 @@ class AaSession internal constructor(
             onLogLine: (CarLogLine) -> Unit = {},
             phoneName: String = "Light Phone 3",
             certificateNote: String = "",
+            trustManager: X509TrustManager = AaTls.trustAllManager(),
+            onTlsEstablished: (String?) -> Unit = {},
             onVideoRefresh: () -> Unit = {},
         ): AaSession = AaSession(
             targetLabel = "$host:$port",
@@ -508,6 +519,8 @@ class AaSession internal constructor(
             onLogLine = onLogLine,
             phoneName = phoneName,
             certificateNote = certificateNote,
+            trustManager = trustManager,
+            onTlsEstablished = onTlsEstablished,
             onVideoRefresh = onVideoRefresh,
         )
 

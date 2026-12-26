@@ -25,6 +25,7 @@ import com.thelightphone.sdk.ui.gridUnitsAsDp
 import com.thelightphone.sdk.ui.verticalGridUnitsAsDp
 import dev.jbrio.lightcar.car.AaTls
 import dev.jbrio.lightcar.car.CertificateDownload
+import dev.jbrio.lightcar.car.HeadUnitPinStore
 import dev.jbrio.lightcar.car.PhoneCertificate
 import java.io.File
 import kotlinx.coroutines.Dispatchers
@@ -54,6 +55,8 @@ class CertificateScreen(sealedActivity: SealedLightActivity) :
             PhoneCertificate.bytes(filesDir, lightContext.readAsset(AaTls.KEYSTORE_ASSET))
         }
         val info = remember(refresh) { PhoneCertificate.describe(pkcs12, password) }
+        val pinFile = remember { File(filesDir, HeadUnitPinStore.FILE_NAME) }
+        val pinCount = remember(refresh) { HeadUnitPinStore(pinFile).count() }
 
         AutoConnectOnUsbAttachEffect(lightContext) { navigateTo(::DriveScreen) }
 
@@ -145,6 +148,21 @@ class CertificateScreen(sealedActivity: SealedLightActivity) :
                             File(filesDir, PhoneCertificate.FILE_NAME).delete()
                             File(filesDir, PhoneCertificate.PASSWORD_FILE).delete()
                             downloadStatus = null
+                            refresh++
+                        },
+                    )
+                }
+
+                if (pinCount > 0) {
+                    LightRule(modifier = Modifier.padding(vertical = 1.5f.verticalGridUnitsAsDp()))
+                    LightMenuRow(
+                        title = "Forget saved Wi-Fi head units",
+                        icon = LightIcons.TRASH,
+                        detail = "$pinCount pinned; reconnect to verify the certificate again",
+                        showArrow = false,
+                        onClick = {
+                            HeadUnitPinStore(pinFile).forgetAll()
+                            downloadStatus = "Forgot saved Wi-Fi head units"
                             refresh++
                         },
                     )

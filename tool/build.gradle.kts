@@ -1,3 +1,4 @@
+import java.io.File
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
@@ -9,6 +10,7 @@ import javax.crypto.spec.SecretKeySpec
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLParameters
 import javax.net.ssl.X509TrustManager
+import org.gradle.api.GradleException
 import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.provider.Property
 import org.gradle.api.tasks.Internal
@@ -23,6 +25,25 @@ plugins {
     alias(libs.plugins.light.sdk)
 }
 
+val releaseKeystorePath = System.getenv("LIGHTCAR_KEYSTORE_FILE").orEmpty()
+val releaseKeystorePassword = System.getenv("LIGHTCAR_KEYSTORE_PASSWORD").orEmpty()
+val releaseKeyAlias = System.getenv("LIGHTCAR_KEY_ALIAS").orEmpty()
+val releaseKeyPassword = System.getenv("LIGHTCAR_KEY_PASSWORD").orEmpty()
+val releaseSigningConfigured = releaseKeystorePath.isNotBlank() &&
+    File(releaseKeystorePath).isFile &&
+    releaseKeystorePassword.isNotBlank() &&
+    releaseKeyAlias.isNotBlank() &&
+    releaseKeyPassword.isNotBlank()
+val requireReleaseSigning =
+    providers.gradleProperty("lightCar.requireReleaseSigning").orNull == "true"
+if (requireReleaseSigning && !releaseSigningConfigured) {
+    throw GradleException(
+        "Release signing is required but not configured. Set LIGHTCAR_KEYSTORE_FILE, " +
+            "LIGHTCAR_KEYSTORE_PASSWORD, LIGHTCAR_KEY_ALIAS and LIGHTCAR_KEY_PASSWORD " +
+            "(the release workflow supplies them from GitHub Actions secrets).",
+    )
+}
+
 android {
     compileSdk = rootProject.ext["compileSdk"] as Int
 
@@ -34,6 +55,16 @@ android {
             keyPassword = "android"
             enableV3Signing = true
             enableV4Signing = true
+        }
+        if (releaseSigningConfigured) {
+            create("releaseProduction") {
+                storeFile = file(releaseKeystorePath)
+                storePassword = releaseKeystorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+                enableV3Signing = true
+                enableV4Signing = true
+            }
         }
     }
 
@@ -50,7 +81,9 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
-            signingConfig = signingConfigs.getByName("lightsdkDev")
+            signingConfig = signingConfigs.getByName(
+                if (releaseSigningConfigured) "releaseProduction" else "lightsdkDev",
+            )
         }
     }
 

@@ -11,3 +11,4 @@ permissions = [
 capabilities = []
 serverPackage = "com.lightos"
 orientation = "portrait"
+allowBackup = false

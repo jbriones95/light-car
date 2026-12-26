@@ -290,15 +290,33 @@ class LightCarAppClient internal constructor(
     }
 
     /** Tells the app which part of its projected map is visible on the car screen. */
-    fun sendMapViewport(left: Float, top: Float, right: Float, bottom: Float) {
+    fun sendMapViewport(
+        left: Float,
+        top: Float,
+        right: Float,
+        bottom: Float,
+        mapLeft: Float,
+        mapTop: Float,
+        mapRight: Float,
+        mapBottom: Float,
+    ) {
         val data = Bundle().apply {
             putString(LightCarProtocol.KEY_COMMAND, LightCarProtocol.CMD_MAP_VIEWPORT)
             putFloat(LightCarProtocol.KEY_MAP_LEFT, left)
             putFloat(LightCarProtocol.KEY_MAP_TOP, top)
             putFloat(LightCarProtocol.KEY_MAP_RIGHT, right)
             putFloat(LightCarProtocol.KEY_MAP_BOTTOM, bottom)
+            putFloat(LightCarProtocol.KEY_MAP_FRAME_LEFT, mapLeft)
+            putFloat(LightCarProtocol.KEY_MAP_FRAME_TOP, mapTop)
+            putFloat(LightCarProtocol.KEY_MAP_FRAME_RIGHT, mapRight)
+            putFloat(LightCarProtocol.KEY_MAP_FRAME_BOTTOM, mapBottom)
         }
         sendCommandBundle(data)
+    }
+
+    /** Sends the same rectangle for both the video frame and the map image frame. */
+    fun sendMapViewport(left: Float, top: Float, right: Float, bottom: Float) {
+        sendMapViewport(left, top, right, bottom, left, top, right, bottom)
     }
 
     /** Recenter the projected map (double-tap on the map page). */
@@ -348,7 +366,7 @@ class LightCarAppClient internal constructor(
             val mapImage = incomingImage ?: previous.mapImage?.takeIf {
                 revision == previous.mapRevision && it.isNotEmpty()
             }
-            _state.value = LightCarAppState(
+            val nextState = LightCarAppState(
                 ready = ready,
                 status = data?.getString(LightCarProtocol.KEY_STATUS).orEmpty(),
                 title = data?.getString(LightCarProtocol.KEY_TITLE).orEmpty(),
@@ -373,6 +391,7 @@ class LightCarAppClient internal constructor(
                 speedMps = data?.getFloat(LightCarProtocol.KEY_SPEED_MPS, 0f) ?: 0f,
                 speedLimitMps = data?.getFloat(LightCarProtocol.KEY_SPEED_LIMIT_MPS, -1f) ?: -1f,
             )
+            _state.value = nextState.withBoundedMapImage()
         }
     }
 

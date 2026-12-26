@@ -38,8 +38,10 @@ Confirmed working cars are listed in [Confirmed cars](docs/COMPATIBILITY.md).
 ## Download
 
 The latest APK is attached to the [Releases](https://github.com/jbriones95/light-car/releases/latest)
-page. Release builds are signed with the public Light SDK development key, so
-uninstall any older copy signed with a different key before installing one.
+page. Release builds are signed by the GitHub Actions release workflow with the
+project's release key held in repository secrets. If the phone already has a
+differently signed copy of Light Car, uninstall it before installing a release
+built with a different key.
 
 ## Quick start
 
@@ -144,6 +146,9 @@ checks and media timing.
   the connection, import a Google-signed PKCS#12 from **Settings → Certificate**.
 - Wireless projection uses TCP port 5277 and is covered by loopback tests; it
   has not been verified against a wireless head unit or adapter here yet.
+  Light Car learns and pins a Wi-Fi head unit certificate after the first
+  connection, but the first connection is unverified and a head unit that
+  presents no certificate stays unpinned.
 - The app protocol is unauthenticated and intended for local, trusted Light
   tools. Any app on the phone can bind to a protocol service.
 - Only apps that implement the Light Car protocol appear in the projected
@@ -156,9 +161,10 @@ Nothing in this repository is a personal secret. Local development builds are
 signed with the public Light SDK debug keystore in `sdk/keys/` (password
 `android`), and the bundled `tool/src/main/assets/lightcar-tls.p12` is a
 self-signed development certificate for open head units. Do not reuse either
-for a production release. Any imported Google-signed certificate you add under
-`files/phone-cert.p12` on the phone stays on the phone and is not part of this
-repo.
+for a production release. Published releases are signed by the GitHub Actions
+release workflow using the private keystore stored in repository secrets. Any
+imported Google-signed certificate you add under `files/phone-cert.p12` on the
+phone stays on the phone and is not part of this repo.
 
 ## Credits and license
 

@@ -23,6 +23,7 @@ car canvas.
 | `car/AaInputMessages.kt` | Input-channel codecs: key binding and touch/key event parsing |
 | `car/AaSensorMessages.kt` | Sensor-channel codecs |
 | `car/AaTls.kt` | TLS 1.2 `SSLEngine` server (phone) and client (tests/head unit), record buffering and PKCS#12 loading |
+| `car/HeadUnitPinStore.kt` | Learned Wi-Fi head-unit certificate pins and the trust manager that enforces them |
 | `car/AaTransport.kt` | `AaLink` interface and the TCP link on port `5277` |
 | `car/UsbAaLink.kt` | `AaLink` over an open USB accessory connection |
 | `car/HeadUnitScanner.kt` | Probes the phone's `/24` subnets for a head unit listening on TCP `5277` |
@@ -100,7 +101,8 @@ any state -> Stopped | Failed
 - Version requests are answered with `1.7` for head units up to 1.7, and `6.2`
   for newer ones.
 - Frames are capped at the official 16128-byte size (16091 plaintext bytes
-  after TLS overhead).
+  after TLS overhead). Reassembly is per channel, validates the declared total
+  size against the frames, and rejects one logical message above 4 MiB.
 - TLS is pinned to 1.2, requests the head unit's certificate and runs as a
   server inside `SSL_HANDSHAKE` control messages.
 - The media handshake is `SETUP -> CONFIG -> START`, followed by a video focus
@@ -182,16 +184,22 @@ controller instead.
 
 ## Transport and authentication
 
+- **Wi-Fi:** TCP to the head unit or wireless adapter on port `5277`. On the
+  first connection to a host:port, Light Car accepts the head unit's TLS
+  certificate and saves its SHA-256 fingerprint in `files/headunit-pins.txt`.
+  Later connections to that address must present the same certificate or the
+  TLS handshake is rejected. A head unit that presents no certificate still
+  connects, but the session log warns that its identity is not pinned. Pins can
+  be cleared from **Settings → Certificate**.
 - **USB:** the phone is an Android Open Accessory; the car is the USB host.
   `LightUsb` requests permission and opens the accessory, then `UsbAaLink`
   exposes it as a stream. `UsbAaLink` buffers reads to at least one bulk
-  transfer (64 KB) to avoid losing the tail of USB packets.
-- **Wi-Fi:** TCP to the head unit or wireless adapter on port `5277`. The
-  phone side of TLS currently accepts any head unit certificate (matching
-  AASDK), so a Wi-Fi session can be decrypted by any device on the same
-  network that reaches the port. USB relies on the cable as its trust
-  boundary. A stricter Wi-Fi trust model (learned pin or saved host) is
-  pending a product decision.
+  transfer (64 KB) to avoid losing the tail of USB packets. USB relies on the
+  cable as its trust boundary and does not pin the head unit certificate.
+- **Backups:** Light Car opts out of Android backup and device-to-device
+  transfer (`allowBackup = false` in `lighttool.toml`) so the imported
+  certificate, its password, Wi-Fi pins and connection log do not leave the
+  phone.
 - **Certificate:** the bundled certificate is self-signed and works with open
   head units and some cars. Most factory cars validate the phone certificate
   against Google's Automotive Link root, so the tool can import a PKCS#12 file
@@ -219,7 +227,9 @@ The phone and car screens share `DriveUiState`:
   `NEXT`); an on-car address search page with a QWERTY keyboard (number row
   plus staggered letter rows on rounded keycaps) and a results page whose rows
   select a destination. Drags, pinch and double-tap send map commands, and the
-  visible viewport is calculated from the projection layout.
+  visible viewport is calculated from the projection layout. Map frames are
+  capped at 512 KiB before being placed in a Binder reply; an oversized frame
+  is dropped and reported through the app state's error line.
 - **Other apps:** title, subtitle and status text with a Back control.
 
 Everything is drawn inside the content rectangle from the head unit's selected

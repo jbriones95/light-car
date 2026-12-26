@@ -125,12 +125,19 @@ object ManifestGenerator {
                 """        android:largeHeap="true"""",
             )
         )
+        val backup = marginBlock(
+            if (metadata.allowBackup) emptyList() else listOf(
+                """        android:allowBackup="false"""",
+                """        android:fullBackupContent="@xml/light_sdk_backup_rules"""",
+                """        android:dataExtractionRules="@xml/light_sdk_data_extraction_rules"""",
+            )
+        )
         appendLine(
             """
             |    <application
             |        android:name="com.thelightphone.sdk.LightSdkApplication"
             |        android:label="${xmlAttr(metadata.label)}"
-            |        android:supportsRtl="true"$cleartext$largeHeap
+            |        android:supportsRtl="true"$cleartext$largeHeap$backup
             |        android:theme="@style/LightSdk.Theme.Splash">
             |        <meta-data
             |            android:name="com.thelightphone.sdk.LIGHT_SERVER_PACKAGE"

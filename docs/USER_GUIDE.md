@@ -71,6 +71,14 @@ Android Auto adapter.
      The usual port is **5277**; you can leave it as it is.
 5. Tap **CONNECT** at the bottom.
 
+Light Car saves the certificate the head unit presents the first time you
+connect. Later connections to the same address must present the same
+certificate. If you replace the head unit or it changes certificate, open
+**Settings → Certificate** and tap **Forget saved Wi-Fi head units**, then
+connect again. The first connection is not verified before it is saved, and a
+head unit that presents no certificate is connected without pinning its
+identity.
+
 If your car only has wired Android Auto, a wireless adapter can let the phone
 connect over Wi-Fi while the adapter plugs into the car's USB port.
 

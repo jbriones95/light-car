@@ -36,7 +36,7 @@ class AaTransport private constructor(
 
     override fun writeFrames(frames: List<AaFrame>) {
         synchronized(writeLock) {
-            frames.forEach { AaFraming.writeFrame(bufferedOutput, it) }
+            AaFraming.writeFrames(bufferedOutput, frames)
         }
     }
 

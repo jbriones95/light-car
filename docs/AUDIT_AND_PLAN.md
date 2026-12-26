@@ -299,3 +299,24 @@ commands, and lint reports no new errors.
   to `DriveScreenLogic` with tests; `:tool:lintRelease` 0 errors / 6 warnings;
   `:tool:assembleRelease` succeeds with R8; release APK signing and contents
   checked and recorded in `docs/TESTING.md` (repo has only the public dev key).
+
+## Follow-up audit plan
+
+The second audit rechecked the earlier findings against the 0.1.1 tree. Channel
+locking, retry policy, shared logging and class decomposition were already
+resolved. The remaining practical fixes were planned and executed as follows.
+
+| # | Finding | Plan | Status |
+|---|---|---|---|
+| 1 | Wi-Fi accepted any head-unit certificate | Save a per-address certificate pin after the first successful TLS handshake, reject a changed certificate, log unpinned head units, and add a reset control | Done: `HeadUnitPinStore`, `PinnedHeadUnitTrustManager`, `CarSessionController.connect`, `CertificateScreen`; tests cover saving, mismatch and TLS enforcement |
+| 2 | Imported phone certificate and logs could be backed up | Let tools opt out of backup in `lighttool.toml`; emit `allowBackup=false` plus backup/data-extraction rules; enable it for Light Car | Done: plugin metadata/validator and resources; generated release manifest checked |
+| 3 | Published releases used the public dev signing key | Read release signing material from GitHub Actions secrets; fail CI when missing; keep local dev fallback only for development | Wiring done: `tool/build.gradle.kts`, `.github/workflows/release.yml`; repository secrets still need to be configured before the next release |
+| 4 | Frame reassembly was unbounded and shared one pending buffer across channels | Keep per-channel pending state, pass `totalSize` from frames, enforce a 4 MiB cap and declared-size checks | Done: `AaMessageAssembler`; tests cover interleaving, bulk isolation, oversized totals and mismatched endings |
+| 5 | Map images could exceed the Binder transaction limit | Add a 512 KiB protocol limit, sanitize on both the app service and client, and report the dropped frame in `error` | Done: `LightCarProtocol`, `LightCarAppState.withBoundedMapImage`, `LightCarAppService`, `LightCarApps`; SDK tests added |
+| 6 | Every frame flushed a buffered transport stream | Write a split message's frames together and flush once per write batch | Done: `AaFraming.writeFrames` used by TCP and USB links |
+
+The `VideoPipeline`/`H264Encoder` error-recovery path remains covered by
+on-device measurements rather than host unit tests because it depends on
+MediaCodec and Android graphics. A direct injected-session test for
+`CarSessionController` is still a possible future refactor; the retry hook and
+USB retry flow have their own tests.

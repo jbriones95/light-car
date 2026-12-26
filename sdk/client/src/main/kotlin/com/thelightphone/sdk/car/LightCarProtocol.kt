@@ -61,6 +61,9 @@ object LightCarProtocol {
     const val KEY_MAP_REVISION = "map_revision"
     const val KEY_MAP_KNOWN_REVISION = "map_known_revision"
     const val KEY_MAP_MIME = "map_mime"
+
+    /** Maximum encoded map frame carried in a Binder reply (512 KiB). */
+    const val MAX_MAP_IMAGE_BYTES: Int = 512 * 1024
     /** Structured turn direction key; clients fall back to title text when absent. */
     const val KEY_MANEUVER = "maneuver"
     const val KEY_TEXT = "text"
@@ -75,6 +78,11 @@ object LightCarProtocol {
     const val KEY_MAP_TOP = "map_top"
     const val KEY_MAP_RIGHT = "map_right"
     const val KEY_MAP_BOTTOM = "map_bottom"
+    /** Same visible rectangle in the map image frame, after the host's center crop. */
+    const val KEY_MAP_FRAME_LEFT = "map_frame_left"
+    const val KEY_MAP_FRAME_TOP = "map_frame_top"
+    const val KEY_MAP_FRAME_RIGHT = "map_frame_right"
+    const val KEY_MAP_FRAME_BOTTOM = "map_frame_bottom"
 
     const val CMD_TOGGLE = "toggle"
     const val CMD_PLAY = "play"
@@ -126,4 +134,21 @@ data class LightCarAppState(
     /** Current GPS speed and road speed limit in m/s (limit < 0 when unknown). */
     val speedMps: Float = 0f,
     val speedLimitMps: Float = -1f,
-)
+) {
+    /**
+     * Removes an oversized map frame before it can be put in a Binder Bundle.
+     * The rest of the app state is kept and [error] explains why the map was
+     * dropped.
+     */
+    fun withBoundedMapImage(
+        maxBytes: Int = LightCarProtocol.MAX_MAP_IMAGE_BYTES,
+    ): LightCarAppState {
+        val image = mapImage ?: return this
+        if (image.size <= maxBytes) return this
+        val reason = "Map frame is ${image.size} bytes; limit is $maxBytes"
+        return copy(
+            mapImage = null,
+            error = if (error.isBlank()) reason else "$error; $reason",
+        )
+    }
+}

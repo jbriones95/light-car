@@ -56,7 +56,7 @@ class AaFramingTest {
         while (assembled == null) {
             val frame = assertNotNull(reader.readFrame())
             assertEquals(AaChannel.VIDEO, frame.header.channelId)
-            assembled = assembler.append(frame.header, frame.payload)
+            assembled = assembler.append(frame.header, frame.payload, frame.totalSize)
         }
         assertContentEquals(payload, assembled.payload)
     }
@@ -120,5 +120,71 @@ class AaFramingTest {
         val assembler = AaMessageAssembler()
         val header = AaFrameHeader(1, AaFrameType.MIDDLE, AaMessageType.SPECIFIC, AaEncryption.PLAIN)
         assertFailsWith<AaProtocolException> { assembler.append(header, byteArrayOf(1)) }
+    }
+
+    @Test
+    fun `interleaved channel fragments are reassembled independently`() {
+        val assembler = AaMessageAssembler()
+        val a = AaFraming.encode(1, AaMessageType.SPECIFIC, AaEncryption.PLAIN, ByteArray(40_000) { (it % 251).toByte() })
+        val b = AaFraming.encode(2, AaMessageType.SPECIFIC, AaEncryption.PLAIN, ByteArray(40_000) { (it % 239).toByte() })
+        var aMessage: AssembledMessage? = null
+        var bMessage: AssembledMessage? = null
+        for (index in 0 until maxOf(a.size, b.size)) {
+            a.getOrNull(index)?.let { frame ->
+                aMessage = assembler.append(frame.header, frame.payload, frame.totalSize) ?: aMessage
+            }
+            b.getOrNull(index)?.let { frame ->
+                bMessage = assembler.append(frame.header, frame.payload, frame.totalSize) ?: bMessage
+            }
+        }
+        assertContentEquals(ByteArray(40_000) { (it % 251).toByte() }, assertNotNull(aMessage).payload)
+        assertContentEquals(ByteArray(40_000) { (it % 239).toByte() }, assertNotNull(bMessage).payload)
+    }
+
+    @Test
+    fun `bulk message leaves another channel partial message intact`() {
+        val assembler = AaMessageAssembler()
+        val first = AaFrameHeader(1, AaFrameType.FIRST, AaMessageType.SPECIFIC, AaEncryption.PLAIN)
+        val last = AaFrameHeader(1, AaFrameType.LAST, AaMessageType.SPECIFIC, AaEncryption.PLAIN)
+        val other = AaFrameHeader(2, AaFrameType.BULK, AaMessageType.SPECIFIC, AaEncryption.PLAIN)
+        assertNull(assembler.append(first, byteArrayOf(1, 2), totalSize = 3))
+        assertEquals(9, assertNotNull(assembler.append(other, byteArrayOf(9))).payload.single().toInt())
+        assertContentEquals(byteArrayOf(1, 2, 3), assertNotNull(assembler.append(last, byteArrayOf(3))).payload)
+    }
+
+    @Test
+    fun `a declared message larger than the limit is rejected`() {
+        val assembler = AaMessageAssembler()
+        val first = AaFrameHeader(1, AaFrameType.FIRST, AaMessageType.SPECIFIC, AaEncryption.PLAIN)
+        assertFailsWith<AaProtocolException> {
+            assembler.append(first, byteArrayOf(1), totalSize = AaMessageAssembler.MAX_MESSAGE_SIZE + 1)
+        }
+    }
+
+    @Test
+    fun `fragments exceeding the declared size are rejected`() {
+        val assembler = AaMessageAssembler()
+        val first = AaFrameHeader(1, AaFrameType.FIRST, AaMessageType.SPECIFIC, AaEncryption.PLAIN)
+        val last = AaFrameHeader(1, AaFrameType.LAST, AaMessageType.SPECIFIC, AaEncryption.PLAIN)
+        assertNull(assembler.append(first, ByteArray(10), totalSize = 20))
+        assertFailsWith<AaProtocolException> { assembler.append(last, ByteArray(11)) }
+    }
+
+    @Test
+    fun `message ending before its declared size is rejected`() {
+        val assembler = AaMessageAssembler()
+        val first = AaFrameHeader(1, AaFrameType.FIRST, AaMessageType.SPECIFIC, AaEncryption.PLAIN)
+        val last = AaFrameHeader(1, AaFrameType.LAST, AaMessageType.SPECIFIC, AaEncryption.PLAIN)
+        assertNull(assembler.append(first, ByteArray(10), totalSize = 20))
+        assertFailsWith<AaProtocolException> { assembler.append(last, ByteArray(5)) }
+    }
+
+    @Test
+    fun `message without a declared size is still bounded`() {
+        val assembler = AaMessageAssembler()
+        val first = AaFrameHeader(1, AaFrameType.FIRST, AaMessageType.SPECIFIC, AaEncryption.PLAIN)
+        val middle = AaFrameHeader(1, AaFrameType.MIDDLE, AaMessageType.SPECIFIC, AaEncryption.PLAIN)
+        assertNull(assembler.append(first, ByteArray(AaMessageAssembler.MAX_MESSAGE_SIZE)))
+        assertFailsWith<AaProtocolException> { assembler.append(middle, byteArrayOf(1)) }
     }
 }

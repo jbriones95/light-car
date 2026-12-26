@@ -82,6 +82,7 @@ internal class AaMessageHandler(private val session: AaSession) {
                         CarLogLevel.Info,
                         "Head unit certificate SHA-256: ${secure.peerCertificateFingerprint ?: "none"}",
                     )
+                    session.notifyTlsEstablished(secure)
                     session.updateRunningState(CarSessionState.Handshaking("TLS established, authenticating"))
                     session.scheduleFailure(
                         AaTimeouts.AUTH_AFTER_TLS_MS,
